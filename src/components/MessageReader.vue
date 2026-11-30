@@ -13,6 +13,7 @@ let memStats = ''
 import { computed, onMounted, onBeforeUnmount, nextTick, reactive, ref } from 'vue'
 import { store } from '../store'
 import { isDesktop, qqApi, probeQQ, qqReason } from '../qqreader'
+import { copyText } from '../desktop'
 
 const SRC = [
   { key: '', label: '全部' },
@@ -37,6 +38,7 @@ const state = reactive({
   searchQ: '',
   searchMode: false,
   results: [],
+  highlightId: null,
   loadingChats: false,
   error: ''
 })
@@ -172,7 +174,8 @@ async function doSearch() {
     state.results = data.results || []
   } catch (e) { state.error = e.message }
 }
-// 点搜索结果跳会话：会话被来源过滤藏住时先清过滤
+// 点搜索结果跳会话：会话被来源过滤藏住时先清过滤；
+// 定位：目标消息若在已加载范围外，按时间逐页回补（最多 5 页）后滚动+高亮
 async function jumpResult(m) {
   let row = state.chats.find(c => c.conv === m.conv)
   if (!row && state.srcFilter) {
@@ -180,12 +183,51 @@ async function jumpResult(m) {
     await loadChats()
     row = state.chats.find(c => c.conv === m.conv)
   }
-  if (row) openConv(row)
+  if (!row) {
+    // 会话列表完全没有（如跨来源深链）：按 conv 串直接打开
+    openConvString(m.conv)
+    return locateAfterLoad(m)
+  }
+  openConv(row)
+  await locateAfterLoad(m)
+}
+async function locateAfterLoad(m) {
+  await nextTick()
+  let guard = 0
+  while (!state.messages.some(x => x.message_id === m.message_id) && state.hasMore && guard < 5) {
+    await loadMessages()
+    guard++
+  }
+  await nextTick()
+  if (!state.messages.some(x => x.message_id === m.message_id)) return
+  state.highlightId = m.message_id
+  await nextTick()
+  const el = msgsEl.value?.querySelector(`[data-mid="${CSS.escape(m.message_id)}"]`)
+  el?.scrollIntoView({ block: 'center' })
+  setTimeout(() => { if (state.highlightId === m.message_id) state.highlightId = null }, 4000)
+}
+
+async function copyMsg(m, ev) {
+  const text = `[${fmtFull(m.time)}] ${whoOf(m)}：${m.raw_message}`
+  try {
+    await copyText(text)
+    if (ev?.target) {
+      const b = ev.target
+      const old = b.textContent
+      b.textContent = '✓ 已复制'
+      setTimeout(() => { b.textContent = old }, 1200)
+    }
+  } catch { /* 忽略 */ }
 }
 
 function setFilter(key) {
   state.srcFilter = key
   if (state.searchMode) doSearch() // 过滤联动搜索结果（与 web 版一致）
+}
+// 回车：首次执行搜索；已有结果时再按 = 跳到第一条并定位高亮
+function onSearchEnter() {
+  if (state.searchMode && state.results.length) { jumpResult(state.results[0]); return }
+  doSearch()
 }
 
 async function retry() {
@@ -256,8 +298,8 @@ onBeforeUnmount(() => {
         <input
           v-model="state.searchQ"
           class="mr-search"
-          placeholder="搜索消息内容，回车执行…"
-          @keydown.enter="doSearch">
+          placeholder="搜索消息内容，回车执行；再按回车定位第一条…"
+          @keydown.enter="onSearchEnter">
         <span class="mr-stats">{{ state.stats }}</span>
       </div>
 
@@ -300,6 +342,7 @@ onBeforeUnmount(() => {
                 <span class="mr-sr-meta">
                   <i class="mr-tag" :class="m.source">{{ SRC_LABEL[m.source] ?? m.source }}</i>
                   {{ m.chat_type === 'group' ? '群聊' : '私聊' }} · {{ whoOf(m) }} · {{ fmtFull(m.time) }}
+                  <button class="mr-copy" title="复制这条消息" @click.stop="copyMsg(m, $event)">复制</button>
                 </span>
                 <!-- eslint-disable-next-line vue/no-v-html —— 内容已转义，仅插入 <mark> 高亮 -->
                 <span class="mr-sr-text" v-html="hl(m.raw_message)"></span>
@@ -322,12 +365,16 @@ onBeforeUnmount(() => {
               </button>
               <template v-for="item in displayList" :key="item.message_id">
                 <div v-if="item.sep" class="mr-daysep">{{ item.day }}</div>
-                <div v-else class="mr-msg" :class="{ out: item.direction === 'sent' }">
+                <div
+                  v-else class="mr-msg"
+                  :class="{ out: item.direction === 'sent', hl: state.highlightId === item.message_id }"
+                  :data-mid="item.message_id">
                   <span class="mr-ava sm" :style="{ background: avColor(whoOf(item)) }">{{ whoOf(item)[0] ?? '?' }}</span>
                   <span class="mr-msg-body">
                     <span class="mr-who">{{ whoOf(item) }}</span>
                     <span class="mr-bubble">{{ item.raw_message }}</span>
                     <span class="mr-time">{{ fmtClock(item.time) }}</span>
+                    <button class="mr-copy" title="复制这条消息" @click.stop="copyMsg(item, $event)">复制</button>
                   </span>
                 </div>
               </template>
@@ -549,7 +596,16 @@ onBeforeUnmount(() => {
   line-height: 1.55;
 }
 .mr-msg.out .mr-bubble { background: var(--accent-weak); border-color: var(--accent-line); }
+.mr-msg.hl .mr-bubble { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-weak); }
 .mr-time { font-size: 11px; color: var(--faint); margin-top: 3px; }
+.mr-copy {
+  border: none; background: transparent; color: var(--faint);
+  font-size: 11px; cursor: pointer; padding: 0;
+  visibility: hidden;
+}
+.mr-msg:hover .mr-copy, .mr-sr-meta .mr-copy { visibility: visible; }
+.mr-copy:hover { color: var(--accent); }
+.mr-msg.out .mr-copy { margin-top: 3px; }
 
 /* 搜索结果 */
 .mr-sr {

@@ -14,6 +14,12 @@ export async function openTool(name) {
   if (!r || !r.ok) throw new Error(r?.error || '工具不可用')
 }
 
+// 复制到剪贴板：桌面端走主进程 clipboard（安全上下文无关），浏览器回落 navigator.clipboard
+export async function copyText(text) {
+  if (bridge?.copyText) { await bridge.copyText(text); return }
+  await navigator.clipboard.writeText(text)
+}
+
 let feedStarted = false
 export function startScheduleFeed() {
   if (!bridge || feedStarted) return

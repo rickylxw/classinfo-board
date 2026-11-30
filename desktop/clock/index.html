@@ -52,8 +52,8 @@
     overflow: hidden; text-overflow: ellipsis;
   }
 
-  /* mini 贴边小贴片 */
-  body.mini .bar { padding: 4px 10px; gap: 8px; border-radius: 10px; }
+  /* mini 贴边小贴片：整片可点击恢复（不做拖拽），因此整体退出拖拽区 */
+  body.mini .bar { padding: 4px 10px; gap: 8px; border-radius: 10px; -webkit-app-region: no-drag; }
   body.mini .cats, body.mini .goalbox, body.mini .next, body.mini .switch { display: none; }
   body.mini .timebox { min-width: 0; flex-direction: row; gap: 6px; align-items: center; }
   body.mini .time { font-size: 14px; }
@@ -198,8 +198,14 @@
   setInterval(() => {
     if (!state.data || !state.settings) return
     const now = Date.now()
-    const elapsed = (now - lastTick) / 1000
+    let elapsed = (now - lastTick) / 1000
     lastTick = now
+    // 睡眠/休眠唤醒：tick 间隔异常大说明系统刚恢复——这段时间不计入任何计时
+    if (elapsed > 60) {
+      if (state.running || state.pomoPhase) toast('电脑刚从睡眠中唤醒，睡眠时间未计入计时')
+      if (state.pomoPhase === 'work') state.pomoLeft += elapsed   // 番茄倒计时顺延
+      elapsed = 0
+    }
     if (state.running) {
       dayMap()[state.running] += elapsed
       state.dirty = true
@@ -213,8 +219,10 @@
           toast('番茄完成！休息 5 分钟 ☕')
           setRunning(null)
         } else {
-          state.pomoPhase = 'work'; state.pomoLeft = POMO_WORK
-          toast('休息结束，继续番茄 🍅')
+          // 休息结束自动开始下一轮专注（对齐自律时钟原版行为）
+          toast('休息结束，开始新的专注！')
+          if (state.running) { state.pomoPhase = 'work'; state.pomoLeft = POMO_WORK }
+          else setRunning(state.running || '工作')
         }
       }
     }
@@ -332,15 +340,14 @@
     })
   })
 
-  // 右键菜单
+  // 右键菜单：经主进程 context-menu 事件转发（拖拽区内也可靠）
   const menu = $('menu')
   function closeMenu() { menu.classList.remove('show') }
-  document.addEventListener('contextmenu', e => {
-    e.preventDefault()
+  bridge.onCtxMenu(pos => {
     menu.classList.add('show')
     const mw = menu.offsetWidth, mh = menu.offsetHeight
-    menu.style.left = Math.min(e.clientX, window.innerWidth - mw - 4) + 'px'
-    menu.style.top = Math.min(e.clientY, window.innerHeight - mh - 4) + 'px'
+    menu.style.left = Math.min(pos.x, window.innerWidth - mw - 4) + 'px'
+    menu.style.top = Math.min(pos.y, window.innerHeight - mh - 4) + 'px'
     $('pomoState').textContent = state.settings.pomodoro ? '开' : '关'
     $('idleState').textContent = state.settings.idlePause ? '开' : '关'
   })
