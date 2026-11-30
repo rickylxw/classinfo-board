@@ -1,7 +1,7 @@
 {
   "name": "classinfo-board",
   "private": true,
-  "version": "2.12.0",
+  "version": "2.13.0",
   "license": "GPL-3.0-or-later",
   "description": "开源班级课程管理工具：课表 / 作业 / 共享板 / 群消息阅读（桌面端）",
   "type": "module",
@@ -13,13 +13,15 @@
     "preview": "vite preview",
     "apk": "vite build && npx cap sync android && cd android && gradlew assembleDebug",
     "desktop": "electron desktop/main.mjs",
-    "desktop:build": "electron-builder --win portable"
+    "desktop:pack": "npm run build && electron-builder --win nsis"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.3",
     "@capacitor/core": "^8.5.3",
     "dompurify": "^3.4.17",
+    "jszip": "^3.10.2",
     "marked": "^18.1.1",
+    "pdfjs-dist": "^3.11.174",
     "vue": "^3.5.13"
   },
   "devDependencies": {
@@ -38,13 +40,14 @@
     },
     "files": [
       "desktop/**",
+      "dist/**",
       "public/icons/icon-512.png",
       "public/icons/icon-192.png"
     ],
     "win": {
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
@@ -52,8 +55,11 @@
       ],
       "icon": "public/icons/icon-512.png"
     },
-    "portable": {
-      "artifactName": "classinfo-board-desktop-${version}.exe"
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "classinfo-board-setup-${version}.exe"
     }
   }
 }

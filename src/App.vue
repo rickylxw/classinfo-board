@@ -3,6 +3,8 @@ import { reactive, ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { store, initStore, initSession } from './store'
 import { session } from './api'
 import { startScheduleFeed } from './desktop'
+import { onSyncBroadcast } from './api'
+import { syncStudyAuth, onCloudDataEvent, wipeStudyData } from './study/store'
 import TopBar from './components/TopBar.vue'
 import SideBar from './components/SideBar.vue'
 import Dashboard from './components/Dashboard.vue'
@@ -18,7 +20,7 @@ import PersonalTodos from './components/PersonalTodos.vue'
 import Archive from './components/Archive.vue'
 import ScheduleView from './components/ScheduleView.vue'
 import MessageReader from './components/MessageReader.vue'
-import ClhView from './components/ClhView.vue'
+import StudyView from './components/study/StudyView.vue'
 import Toasts from './components/Toasts.vue'
 
 import { version } from '../package.json'
@@ -29,10 +31,12 @@ initStore()
 const booted = ref(false)
 onMounted(async () => {
   await initSession()
+  syncStudyAuth(session.token)          // 学习助手：AI/云同步令牌跟随板子登录态
   booted.value = true
   startScheduleFeed() // 桌面端：把「下节课」推给悬浮时钟（非桌面端内部自动跳过）
 })
 const needLogin = computed(() => booted.value && !session.xh)
+watch(() => session.token, t2 => syncStudyAuth(t2))
 
 // ESC：先关对话框，再收起抽屉
 function onKey(e) {
@@ -125,6 +129,7 @@ function openSubmitAssignmentDialog(courseKey) {
   </div>
 
   <template v-else>
+    <div v-if="store.offline" class="offline-bar">⚠️ 离线模式：网络不可达，显示的是本机缓存数据；联网后自动恢复同步</div>
     <TopBar
       @new-course="openCourseDialog()"
       @pull-timetable="ui.dialog = 'timetable'"
@@ -141,7 +146,7 @@ function openSubmitAssignmentDialog(courseKey) {
       <!-- 桌面端专属：群消息阅读器（QQ/微信/数智东南），满高双栏、不走 main-inner 栅格 -->
       <MessageReader v-if="store.view.type === 'messages'" />
       <!-- 课件助手：同源 /clh/ 静态目录，浏览器与桌面端同一页面 -->
-      <ClhView v-else-if="store.view.type === 'clh'" />
+      <StudyView v-else-if="store.view.type === 'clh'" />
       <div v-else class="main-inner">
         <Dashboard
           v-if="store.view.type === 'overview'"

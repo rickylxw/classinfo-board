@@ -3,6 +3,7 @@ import { reactive, watch } from 'vue'
 import { uid, courseKeyOf, guessFileCategory, fileCategoryLabel, FILE_CATEGORIES } from './utils'
 import * as api from './api'
 import { session } from './api'
+import { onCloudDataEvent as studyOnCloudData, wipeStudyData } from './study/store.js'
 
 // CourseDetail 等组件从 store 取 session，这里转导出一份
 export { session }
@@ -22,6 +23,7 @@ export const store = reactive({
   board: {},        // courseKey -> 共享板原文（负责人管理视图用，不持久化）
   mySubs: { assignments: [], files: [], groups: [] },   // 我投稿到当前共享板的待审条目（群申请为队列）
   sidebarOpen: false,   // 移动端抽屉
+  offline: false,       // 离线模式：网络不可达，显示本机缓存数据（保留 token，联网自动恢复）
   view: { type: 'overview', id: null, q: '' }   // 当前视图 + 搜索词
 })
 
@@ -156,6 +158,7 @@ async function pumpOps() {
   try {
     const r = await api.pushOps(batch)
     pushFails = 0
+    store.offline = false   // ops 成功 = 网络已恢复，退出离线模式
     if (r?.data && opSeq === seqAtSend && session.token && !session.isAdmin) adoptCanonical(r.data)
     // 课程可能刚进云端（课表导入/手动建课/恢复备份），/sync 的按课程匹配结果会变——
     // 排队一次防抖重拉，否则新用户要手动刷新才能看到共享 DDL（queueSyncPull 声明在后，函数提升可调）
@@ -233,14 +236,18 @@ function queueDataPull() {
     dataPullTimer = null
     if (pumping || opQueue.length) return   // 在途：ops 响应稍后自带权威状态
     api.fetchCloudData()
-      .then(cloud => adoptCanonical(cloud))
+      .then(cloud => { adoptCanonical(cloud); store.offline = false })
       .catch(() => { /* 网络抖动静默，下个事件再试 */ })
   }, 1000)
 }
+// 系统网络恢复：立即对齐一次（离线模式解除）
+window.addEventListener('online', () => {
+  if (session.token && !session.isAdmin) { store.offline = false; queueDataPull(); fetchSyncs() }
+})
 function startSyncStream() {
   if (syncStream || !session.token) return   // 用户与管理员会话均可挂（管理台实时刷新依赖）
   try {
-    syncStream = api.openSyncStream(queueSyncPull, session.token, queueDataPull)
+    syncStream = api.openSyncStream(queueSyncPull, session.token, (...args) => { queueDataPull(); studyOnCloudData(...args) })
     syncStream.onopen = () => { streamFails = 0 }
     syncStream.onerror = () => {
       streamFails++
@@ -264,6 +271,7 @@ document.addEventListener('visibilitychange', () => {
     startSyncStream()
     if (session.isAdmin) notifySyncListeners()
     else { fetchSyncs(); queueDataPull() }
+      studyOnCloudData()
   }
 })
 
@@ -476,8 +484,18 @@ export async function initSession() {
       } catch (e) { /* 忽略 */ }
       return
     } catch (e) {
-      if (String(e.message).includes('未登录')) { api.setToken(''); return }
-      if (attempt === 2) { api.setToken(''); return }   // 连续失败，回到本地模式
+      const msg = String(e.message)
+      if (msg.includes('未登录')) { api.setToken(''); return }
+      if (attempt === 2) {
+        // 网络级失败（离线/服务器不可达）：保留 token 进离线模式，界面用本机缓存数据；
+        // 明确的业务拒绝（非 401 的其它 4xx）才清会话回本地模式
+        if (/failed to fetch|networkerror|timed? ?out|502|503|504/i.test(msg) || !navigator.onLine) {
+          store.offline = true
+          return
+        }
+        api.setToken('')
+        return
+      }
       await new Promise(r => setTimeout(r, 600))
     }
   }
@@ -516,6 +534,7 @@ function wipeLocalData() {
   localStorage.removeItem('classinfo-user-backup')
   localStorage.removeItem('classinfo-last-cookie')
   try { indexedDB.deleteDatabase('classinfo-board') } catch (e) { /* 忽略 */ }
+  wipeStudyData()   // 学习助手本机数据（云端保留，重新登录取回）
 }
 
 export async function doLogout() {

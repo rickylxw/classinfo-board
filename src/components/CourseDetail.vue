@@ -16,6 +16,7 @@ import {
 } from '../store'
 import { ddlBadge, fmtDT, fmtSize, fileIcon, courseKeyOf, openGroupChat, guessFileCategory, fileCategoryLabel, FILE_CATEGORIES } from '../utils'
 import { qqReady } from '../qqreader'
+import { findStudyCourseByName, focusStudyCourse } from '../study/store.js'
 import RichText from './RichText.vue'
 import BoardReviewRow from './BoardReviewRow.vue'
 
@@ -210,8 +211,32 @@ function openGroupMessages(num) {
  * iframe 懒加载：展开才挂 src；按课程名深链（?course=<课名>）让 CLH 自动选中/创建同名学习课程。
  * encodeURIComponent 防课程名里的空格/中文破坏 URL。
  */
-const clhOpen = ref(false)
-const clhSrc = computed(() => '/clh/index.html?course=' + encodeURIComponent(props.course.name))
+const studyInfo = computed(() => {
+  const c = findStudyCourseByName(props.course.name)
+  if (!c) return null
+  const decks = c.decks || []
+  let points = 0, questions = 0
+  for (const d of decks) { points += (d.points || []).length; questions += (d.questions || []).length }
+  const now = Date.now()
+  const due = reviewCardsLike(c).filter(() => true).length
+  return { decks: decks.length, points, questions, due: dueCountFor(c, now) }
+})
+function reviewCardsLike(c) {
+  const cards = []
+  const now = Date.now()
+  for (const d of c.decks) {
+    for (const p of d.points || []) cards.push({ key: 'p:' + normShort(p.text) })
+    for (const q of d.questions || []) cards.push({ key: 'q:' + normShort(q.text) })
+  }
+  for (const img of c.images || []) if (img.status === 'done') cards.push({ key: 'i:' + img.id })
+  return cards.filter(cc => { const m = study.mastery[cc.key]; return m && (m.s === 'again' || (m.due || 0) <= now) })
+}
+function dueCountFor(c, now) { return reviewCardsLike(c).length }
+function normShort(t) { return String(t || '').trim().toLowerCase().replace(/s+/g, '').slice(0, 40) }
+function openStudyForCourse() {
+  presetCourseName.value = props.course.name
+  store.view = { type: 'clh', id: null, q: '' }
+}
 /* 教学群（可多个）：负责人看自己维护的列表，成员看同步到的列表 */
 const groupList = computed(() => {
   const list = shareInfo.value.isOwner
@@ -620,19 +645,23 @@ function fileSub(f) {
           </template>
         </section>
 
-        <!-- 🎓 学习助手：CLH 嵌入本课（懒加载，按课程名深链自动选中/创建同名学习课程） -->
+        <!-- 🎓 学习助手：本课的导图 / 考点 / 题目 / 复习（原生视图，侧栏「学习助手」为总入口） -->
         <section class="card">
           <div class="card-head">
             <h3>🎓 学习助手 <span class="muted">（课件 → 思维导图 · 考点 · 题目 · 复习）</span></h3>
             <div class="ops">
-              <button class="btn sm" @click="clhOpen = !clhOpen">{{ clhOpen ? '收起' : '展开' }}</button>
+              <button class="btn sm primary" @click="openStudyForCourse">打开本课学习助手</button>
             </div>
           </div>
-          <div v-if="clhOpen" class="clh-embed">
-            <iframe :src="clhSrc" title="学习助手 · Class Learning Helper"></iframe>
+          <div v-if="!studyInfo" class="muted" style="font-size:12.5px;padding:2px 0 4px;">
+            还没有「{{ props.course.name }}」的学习数据 —— 打开学习助手导入课件（.pptx / .pdf），
+            自动生成思维导图、提取考点出题，复习进度云端同步。
           </div>
-          <div v-else class="muted" style="font-size:12.5px;padding:2px 0 4px;">
-            把这门课的课件（.pptx / .pdf）变成思维导图、自动提考点出题，与班级共享附件打通；数据按课程隔离保存。
+          <div v-else class="study-mini">
+            <span class="study-mini-item">📄 {{ studyInfo.decks }} 课件</span>
+            <span class="study-mini-item">📌 {{ studyInfo.points }} 考点</span>
+            <span class="study-mini-item">📝 {{ studyInfo.questions }} 题目</span>
+            <span class="study-mini-item" :class="studyInfo.due ? 'has-due' : ''">⏰ {{ studyInfo.due }} 到期</span>
           </div>
         </section>
 
@@ -697,19 +726,4 @@ function fileSub(f) {
 </template>
 
 <style scoped>
-/* 学习助手内嵌：可折叠的固定高度工作区（iframe 内自带滚动与工具栏） */
-.clh-embed {
-  margin-top: 8px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  overflow: hidden;
-  background: #fff;
-}
-.clh-embed iframe {
-  width: 100%;
-  height: min(720px, calc(100dvh - 320px));
-  min-height: 420px;
-  border: none;
-  display: block;
-}
 </style>

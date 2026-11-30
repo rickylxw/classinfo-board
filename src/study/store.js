@@ -1,0 +1,376 @@
+/* store.js — 学习助手状态仓库：响应式状态 + 云同步（clh-data 整包，按学号隔离）
+ *
+ * 数据分两层：
+ *   - 课程/课件/考点/题目：IndexedDB（引擎层 db.js），云同步整包上传
+ *   - 掌握状态/到期调度：localStorage（engine/srs.js），云同步 payload.mastery
+ * 本模块持有 Vue 响应式状态，界面组件只读写这里；落盘与上云由内部防抖调度。
+ *
+ * 与旧独立学习助手的兼容：库名、表名、localStorage 键完全一致，同一浏览器里
+ * 旧助手写入的课程与做题记录原地可用；退出登录由 wipeStudyData() 清空本机。 */
+import { reactive, ref, computed, watch as vueWatch } from 'vue'
+import { setAuthTokenProvider } from './engine/ai.js'
+import * as db from './engine/db.js'
+import { normMasteryRec, nextMastery, masteryOf as srsMasteryOf, isDue as srsIsDue, buildSession, dueLabel, levelName } from './engine/srs.js'
+
+const MASTERY_KEY = 'clh-review-mastery'
+const LAST_SYNC_KEY = 'clh-last-sync'
+const SETTINGS_KEY = 'clh-ppt2mindmap'
+const RV_INTERVALS = [0, 864e5, 3 * 864e5, 7 * 864e5, 16 * 864e5, 35 * 864e5]
+
+/* ---------------- 响应式状态（界面消费） ---------------- */
+export const study = reactive({
+  courses: [],            // [{ id, name, decks:[{id,name,slides,points,questions,...}], images:[…] }]
+  activeCourseId: null,
+  activeDeckId: null,
+  viewMode: 'map',        // 'map' | 'bank' | 'review' | 'stats'
+  mastery: {},            // 卡片 key → { s, level, due, t }
+  attempts: {},           // 题目 key → 做题记录
+  lastSyncAt: Number(localStorage.getItem(LAST_SYNC_KEY) || 0),
+  syncing: false,
+  syncErr: '',
+  settings: {
+    condense: true, includeNotes: false, practiceMode: true, autoAIExtract: true, cloudAuto: true,
+    ai: { baseUrl: '', apiKey: '', model: '', visionModel: '' },
+    board: { xh: '', password: '' },
+    lastCourseId: null, lastDeckId: null, lastView: 'map',
+  },
+})
+
+export const activeCourse = computed(() => study.courses.find(c => c.id === study.activeCourseId) || null)
+export const activeDeck = computed(() =>
+  (activeCourse.value && activeCourse.value.decks.find(d => d.id === study.activeDeckId)) || null)
+
+/* ---------------- 掌握状态（复习调度） ---------------- */
+
+const masteryOf = key => study.mastery[key] || { s: 'pending', level: 0, due: 0, t: 0 }
+const isDueCard = c => isDue(srsMasteryOf(study.mastery, c.key))
+
+/** 复习卡片：当前课程全部考点 + 题目 + 已完成图片题 */
+export const reviewCards = computed(() => {
+  const c = activeCourse.value
+  if (!c) return []
+  const cards = []
+  for (const d of c.decks) {
+    for (const p of d.points || []) {
+      cards.push({
+        key: 'p:' + normText(p.text).slice(0, 40),
+        kind: 'point', stars: p.stars || 1, text: p.text, slideNo: p.slideNo,
+        tags: p.tags || [], deckName: d.name,
+        context: ((d.slides || [])[p.slideNo - 1] || {}).items
+          ? d.slides[p.slideNo - 1].items.map(it => it.text) : [],
+      })
+    }
+    for (const q of d.questions || []) {
+      cards.push({
+        key: 'q:' + normText(q.text).slice(0, 40),
+        kind: 'question', qtype: q.type || '题目', text: q.text, slideNo: q.slideNo,
+        points: q.points || [], deckName: d.name,
+        answer: q.answer || '', pitfalls: q.pitfalls || [],
+      })
+    }
+  }
+  for (const img of c.images || []) {
+    if (img.status !== 'done') continue
+    cards.push({
+      key: 'i:' + img.id,
+      kind: 'question', qtype: img.type || '其他',
+      text: String(img.md || '').replace(/[#*`>\n]+/g, ' ').trim().slice(0, 80) || '（图片题）',
+      md: img.md, solution: img.solution, imageData: img.imageData,
+      points: img.points || [], deckName: '图片题',
+      answer: img.answer || '', pitfalls: img.pitfalls || [],
+    })
+  }
+  return cards
+})
+
+function normText(t) { return String(t || '').trim().toLowerCase().replace(/\s+/g, '') }
+
+/** 一次复习会话：到期卡在前（越早到期越靠前），未到期卡殿后自由练习 */
+export const reviewSession = computed(() => buildSession(reviewCards.value, study.mastery))
+
+export function markCard(key, state) {
+  const now = Date.now()
+  study.mastery[key] = nextMastery(masteryOf(key), state, now)
+  persistMastery()
+  scheduleCloudPush()
+}
+
+/* ---------------- 做题记录 ---------------- */
+export function recordAttempt(qKey, status, extra = {}) {
+  const prev = study.attempts[qKey]
+  const rec = {
+    qKey, status,
+    wrongTags: extra.wrongTags || (prev && prev.status === '错' ? prev.wrongTags : []),
+    updatedAt: Date.now(),
+    ...(extra.meta || {}),
+  }
+  study.attempts[qKey] = rec
+  db.attWrite(JSON.parse(JSON.stringify(rec)))
+  scheduleCloudPush()
+}
+export async function loadAttempts() {
+  for (const r of await db.attRead()) study.attempts[r.qKey] = r
+}
+
+/* ---------------- 设置 ---------------- */
+try {
+  const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')
+  Object.assign(study.settings, saved)
+  study.settings.ai = Object.assign({ baseUrl: '', apiKey: '', model: '', visionModel: '' }, saved.ai)
+  study.settings.board = Object.assign({ xh: '', password: '', webOrigin: '' }, saved.board)
+} catch (e) { /* 忽略损坏的本地配置 */ }
+watch(() => study.settings, v => localStorage.setItem(SETTINGS_KEY, JSON.stringify(v)), { deep: true })
+
+/* ---------------- 掌握状态持久化与迁移 ---------------- */
+function persistMastery() {
+  try { localStorage.setItem(MASTERY_KEY, JSON.stringify(study.mastery)) } catch (e) { /* 配额满则只走云端 */ }
+}
+export function loadMasteryLocal() {
+  let raw = {}
+  try { raw = JSON.parse(localStorage.getItem(MASTERY_KEY) || '{}') } catch (e) { raw = {} }
+  for (const [k, v] of Object.entries(raw)) {
+    const rec = normMasteryRec(v)
+    const cur = study.mastery[k]
+    if (!cur || rec.t >= (cur.t || 0)) study.mastery[k] = rec
+  }
+}
+loadMasteryLocal()
+
+/* AI 引擎的令牌来源：跟随板子登录态 */
+let authToken = ''
+export function setStudyAuthToken(t) { authToken = t || ''; setAuthTokenProvider(() => authToken) }
+
+/* ---------------- 课程读写 ---------------- */
+export async function loadStudyCourses() {
+  study.courses = (await db.all()) || []
+  for (const c of study.courses) {
+    c.decks = Array.isArray(c.decks) ? c.decks : []
+    c.images = Array.isArray(c.images) ? c.images : []
+    for (const d of c.decks) {
+      d.slides = Array.isArray(d.slides) ? d.slides : []
+      d.points = Array.isArray(d.points) ? d.points : []
+      d.questions = Array.isArray(d.questions) ? d.questions : []
+      if (!d.id) d.id = c.id + '-' + Math.random().toString(36).slice(2, 8)
+    }
+    for (const img of c.images || []) {
+      if (img.status === 'processing') { img.status = 'error'; img.errMsg = '上次识别被中断' }
+    }
+  }
+  // 恢复上次位置
+  const c = study.courses.find(x => x.id === study.settings.lastCourseId)
+  if (c) {
+    study.activeCourseId = c.id
+    const d = c.decks.find(x => x.id === study.settings.lastDeckId)
+    if (d) { openDeck(c.id, d.id); return }
+    study.viewMode = study.settings.lastView || 'bank'
+  }
+}
+
+const lastSavedJson = new Map()
+export function saveCourse(c) {
+  if (!c) return
+  const snapshot = JSON.stringify(c)
+  if (lastSavedJson.get(String(c.id)) === snapshot) return
+  lastSavedJson.set(String(c.id), snapshot)
+  db.put(JSON.parse(snapshot))
+}
+export function saveActive() {
+  if (activeCourse.value) {
+    saveCourse(activeCourse.value)
+    scheduleCloudPush()
+  }
+}
+
+export function openDeck(courseId, deckId) {
+  study.activeCourseId = courseId
+  study.activeDeckId = deckId
+  study.viewMode = 'map'
+  study.settings.lastCourseId = courseId
+  study.settings.lastDeckId = deckId
+  study.settings.lastView = 'map'
+}
+export function openBank(courseId) {
+  study.activeCourseId = courseId
+  study.viewMode = 'bank'
+  study.settings.lastCourseId = courseId
+  study.settings.lastDeckId = null
+  study.settings.lastView = 'bank'
+}
+export function openReview() {
+  study.viewMode = 'review'
+  study.settings.lastView = 'review'
+}
+export function openStats() {
+  study.viewMode = 'stats'
+  study.settings.lastView = 'stats'
+}
+export function goMap() {
+  study.viewMode = 'map'
+  study.settings.lastView = 'map'
+  const c = activeCourse.value
+  if ((!activeDeck.value || !c.decks.some(d => d.id === activeDeck.value.id)) && c && c.decks.length) {
+    openDeck(c.id, c.decks[c.decks.length - 1].id)
+  }
+}
+
+export async function removeStudyCourse(id) {
+  await db.remove(id)
+  lastSavedJson.delete(String(id))
+  study.courses = study.courses.filter(x => x.id !== id)
+  if (study.activeCourseId === id) {
+    study.activeCourseId = null
+    study.activeDeckId = null
+  }
+  scheduleCloudPush()
+}
+
+/* ---------------- 云同步（clh-data 整包，按学号隔离） ---------------- */
+let cloudToken = ''
+export function setCloudToken(t) { cloudToken = t || '' }
+
+let applyingRemote = false
+let pushTimer = 0
+let pullInFlight = false
+export function scheduleCloudPush() {
+  if (!cloudToken || applyingRemote || !study.settings.cloudAuto) return
+  if (pushTimer) return
+  pushTimer = setTimeout(async () => {
+    pushTimer = 0
+    try { await cloudPushNow(false) } catch (e) { study.syncErr = e.message }
+  }, 2500)
+}
+
+async function clhCall(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) }
+  if (cloudToken) headers.Authorization = 'Bearer ' + cloudToken
+  const res = await fetch(path, { ...opts, headers })
+  const data = await res.json().catch(() => null)
+  if (!res.ok) throw new Error((data && data.error) || ('接口返回 ' + res.status))
+  return data
+}
+
+export async function cloudPushNow(notify = true) {
+  study.syncErr = ''
+  study.syncing = true
+  try {
+    await clhCall('/api/clh-data', {
+      method: 'PUT',
+      body: JSON.stringify({
+        updatedAt: Date.now(),
+        courses: JSON.parse(JSON.stringify(study.courses)),
+        attempts: Object.values(study.attempts).map(a => JSON.parse(JSON.stringify(a))),
+        mastery: JSON.parse(JSON.stringify(study.mastery)),
+      }),
+    })
+    study.lastSyncAt = Date.now()
+    localStorage.setItem(LAST_SYNC_KEY, String(study.lastSyncAt))
+    if (notify) console.log('[study] 已上传到云端')
+  } finally {
+    study.syncing = false
+  }
+}
+
+export async function cloudPullNow() {
+  study.syncErr = ''
+  study.syncing = true
+  pullInFlight = true
+  try {
+    const r = await clhCall('/api/clh-data')
+    if (!r || !Array.isArray(r.courses)) {
+      if (r === null) return false       // 云端从未同步过
+      return false
+    }
+    applyingRemote = true
+    try {
+      study.courses = JSON.parse(JSON.stringify(r.courses))
+      for (const c of study.courses) await db.put(JSON.parse(JSON.stringify(c)))
+      study.attempts = {}
+      if (Array.isArray(r.attempts)) {
+        for (const rec of r.attempts) {
+          study.attempts[rec.qKey] = rec
+          db.attWrite(JSON.parse(JSON.stringify(rec)))
+        }
+      }
+      study.mastery = normMasteryRec(r.mastery || {})
+      persistMastery()
+      study.activeCourseId = null
+      study.activeDeckId = null
+    } finally {
+      applyingRemote = false
+    }
+    study.lastSyncAt = Date.now()
+    localStorage.setItem(LAST_SYNC_KEY, String(study.lastSyncAt))
+    return true
+  } finally {
+    study.syncing = false
+    pullInFlight = false
+  }
+}
+
+/* 云端到达（SSE data 事件）时由 App 层调用：拉取云端并合并学习数据 */
+export async function onCloudDataEvent() {
+  if (pullInFlight || applyingRemote || !cloudToken) return
+  try {
+    const r = await clhCall('/api/clh-data')
+    if (!r || !Array.isArray(r.courses)) return
+    applyingRemote = true
+    try {
+      // 服务器权威：课程整包以云端为准（本机未上云的改动理论上不存在——ops 即时上云）
+      study.courses = JSON.parse(JSON.stringify(r.courses))
+      for (const c of study.courses) await db.put(JSON.parse(JSON.stringify(c)))
+      if (r.attempts) {
+        study.attempts = {}
+        for (const rec of r.attempts) { study.attempts[rec.qKey] = rec; db.attWrite(JSON.parse(JSON.stringify(rec))) }
+      }
+      if (r.mastery && typeof r.mastery === 'object') {
+        study.mastery = normMasteryRec(r.mastery)
+        persistMastery()
+      }
+    } finally {
+      applyingRemote = false
+    }
+  } catch (e) { /* 静默，下次广播再试 */ }
+}
+
+/* 退出登录：清空本机全部学习数据（云端保留） */
+export async function wipeStudyData() {
+  await db.clearAll()
+  study.courses = []
+  study.activeCourseId = null
+  study.activeDeckId = null
+  study.mastery = {}
+  study.attempts = {}
+  study.lastSyncAt = 0
+  localStorage.removeItem(LAST_SYNC_KEY)
+}
+
+/* 学习课程与板子课程同名匹配（共享附件/推送定位用） */
+const normName = s => String(s || '').trim().toLowerCase().replace(/\s+/g, '')
+export function findStudyCourseByName(name) {
+  const n = normName(name)
+  if (!n) return null
+  return study.courses.find(c => normName(c.name) === n)
+    || study.courses.find(c => normName(c.name).includes(n) || n.includes(normName(c.name)))
+    || null
+}
+export function ensureStudyCourseByName(name) {
+  const hit = findStudyCourseByName(name)
+  if (hit) return hit
+  const c = { id: db.uid(), name: String(name || '我的课程'), createdAt: new Date().toISOString(), decks: [], images: [] }
+  study.courses.push(c)
+  saveCourse(c)
+  scheduleCloudPush()
+  return c
+}
+
+/* ---------------- 学习助手视图联动 ---------------- */
+/* AI 引擎令牌 / 云同步令牌跟随板子登录态（App 在会话变化时调用） */
+export function syncStudyAuth(token) {
+  setAuthTokenProvider(() => token || '')
+  setCloudToken(token || '')
+}
+/* 课程页深链：设置待聚焦的学习课程名，StudyView 挂载/监听后自动选中 */
+export const presetCourseName = ref('')
+export function focusStudyCourse(name) {
+  presetCourseName.value = name
+}

@@ -1005,6 +1005,41 @@ http.createServer(async (req, res) => {
       return json(res, 200, { ok: true })
     }
 
+    /* AI 接口鉴权中转：浏览器直连各家 AI 会遇到 CORS / HTTPS→http 混合内容 /
+     * 境外接口不稳定等问题，经板子服务器转发则全部规避。
+     * 需要登录（防滥用）；限频 10 次/分钟/账号；API Key 只随请求体透传，后端不落盘。 */
+    if (p === '/ai-proxy' && req.method === 'POST') {
+      if (rateLimited('ai-proxy:' + s.xh, 10, 60 * 1000)) return json(res, 429, { error: '请求过于频繁，请稍后再试' })
+      const body = await readJson(req, 2 * 1024 * 1024)
+      const target = String(body.target || '')
+      const apiKey = String(body.apiKey || '')
+      const payload = body.payload
+      if (!target || !payload || !/^https?:\/\//.test(target)) return json(res, 400, { error: '缺少 target 或 payload' })
+      if (!target.includes('/chat/completions')) return json(res, 400, { error: '仅支持 chat/completions 端点' })
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), 240000)
+      try {
+        const r = await fetch(target, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+          body: JSON.stringify(payload),
+          signal: ctrl.signal,
+        })
+        clearTimeout(timer)
+        // 透传上游状态码 + JSON 应答（含错误详情），让前端正常处理 429 重试等逻辑
+        const text = await r.text()
+        res.writeHead(r.status, {
+          'Content-Type': r.headers.get('content-type') || 'application/json',
+          'X-Ai-Proxy': '1'
+        })
+        return res.end(text)
+      } catch (e) {
+        clearTimeout(timer)
+        const msg = e.name === 'AbortError' ? 'AI 接口响应超时' : 'AI 接口不可达（' + (e.message || e.cause?.message || '未知') + '）'
+        return json(res, 502, { error: msg })
+      }
+    }
+
     return json(res, 404, { error: 'not found' })
   } catch (e) {
     // 预期内错误（fail 抛出）原样告知；其余一律脱敏，细节只进日志

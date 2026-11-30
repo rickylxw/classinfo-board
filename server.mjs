@@ -35,22 +35,41 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: http: https:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: http: https:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; worker-src 'self' blob:"
 }
 
-// /clh/*（并入的课件助手）专用头：其免构建 Vue 需 'unsafe-eval'，OCR 懒加载放行 jsdelivr，
-// AI 接口直连放行 connect-src；且不能带 frame-ancestors 'none'（否则同源 iframe 嵌入被拒）
-const CLH_SECURITY_HEADERS = {
+// /clh/ocr.html（本地 OCR 沙箱辅助页）专用头：需加载 cdn.jsdelivr.net 的引擎脚本
+// 与 blob: worker；其余 /clh/* 已并入主应用，走主 CSP
+const OCR_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-eval' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https:; connect-src 'self' https: http:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'"
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-eval' https://cdn.jsdelivr.net blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' https://cdn.jsdelivr.net; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; worker-src blob: https://cdn.jsdelivr.net"
 };
-const headersFor = p => (p === '/clh' || p.startsWith('/clh/')) ? CLH_SECURITY_HEADERS : SECURITY_HEADERS;
+const headersFor = p => (p === '/clh/ocr.html') ? OCR_SECURITY_HEADERS : SECURITY_HEADERS;
+
+// 桌面端更新产物目录（deploy.sh --desktop 上传：latest.json + NSIS 安装包）
+// 位于 dist 之外，网页部署（--frontend-only）不会覆盖它
+const DESKTOP_UPDATE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'desktop-update');
 
 http.createServer(async (req, res) => {
   try {
     let p = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+    // 桌面端更新产物：latest.json + 安装包（部署侧维护，只读托管）
+    if (p.startsWith('/desktop-update/')) {
+      const file = path.normalize(path.join(DESKTOP_UPDATE_DIR, p.slice('/desktop-update/'.length)));
+      if (!file.startsWith(DESKTOP_UPDATE_DIR)) { res.writeHead(403, SECURITY_HEADERS); res.end('Forbidden'); return; }
+      if (!existsSync(file)) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('404 Not Found'); return; }
+      const data = await readFile(file);
+      const ext = path.extname(file).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': ext === '.json' ? 'application/json; charset=utf-8' : 'application/octet-stream',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-cache'
+      });
+      res.end(data);
+      return;
+    }
     // /api 代理到后端（backend/server.mjs，端口 5174）
     if (p.startsWith('/api/')) {
       const xf = (req.headers['x-forwarded-for'] ? req.headers['x-forwarded-for'] + ', ' : '') + req.socket.remoteAddress;
@@ -65,10 +84,9 @@ http.createServer(async (req, res) => {
     if (p === '/') p = '/index.html';
     const file = path.normalize(path.join(root, p));
     if (!file.startsWith(root)) { res.writeHead(403, SECURITY_HEADERS); res.end('Forbidden'); return; }
-    // 单页应用：未命中的路径回退到 index.html；/clh/* 是静态目录，缺文件直接 404（回退会把板子嵌进 iframe）
+    // 单页应用：未命中的路径回退到 index.html
     let target = file;
     if (!existsSync(file)) {
-      if (p === '/clh' || p.startsWith('/clh/')) { res.writeHead(404, headersFor(p)); res.end('404 Not Found'); return }
       target = path.join(root, 'index.html');
     } else {
       // 目录 → index.html（如 /clh/ 这类静态子站入口）

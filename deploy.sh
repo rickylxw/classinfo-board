@@ -5,12 +5,14 @@
 #   bash deploy.sh                 全量：前端 dist + 入口 server.mjs + 后端 backend/server.mjs
 #   bash deploy.sh --frontend-only 只发前端 dist（静态服务现读文件，无需重启、零中断）
 #   bash deploy.sh --backend-only  只发后端 backend/server.mjs（重启 classinfo-backend）
+#   bash deploy.sh --desktop       构建 NSIS 安装包并发布桌面端更新（latest.json + 安装包上传）
 #   bash deploy.sh --help          显示本帮助
 #
 # 可用环境变量覆盖目标（默认即生产板）:
 #   DEPLOY_HOST=ahgs-lan      SSH 主机（~/.ssh/config 里的别名）
 #   DEPLOY_DIR=classinfo-board  远程应用目录（位于 ~ 下）
 #   DEPLOY_WEB=5173           远程 web 端口（验证用）
+#   DESKTOP_NOTES             桌面端更新说明（写入 latest.json，可空）
 #
 # 红线：本脚本永不触碰服务器上的 backend/data/（那是唯一权威数据）。
 # 后端必须保持零依赖约定：引了 npm 包此流程即失效，需先在远程装依赖。
@@ -25,10 +27,47 @@ MODE="full"
 case "${1:-}" in
   --frontend-only) MODE="fe" ;;
   --backend-only)  MODE="be" ;;
+  --desktop)       MODE="desktop" ;;
   --help|-h) grep '^# ' "$0" | sed 's/^# //'; exit 0 ;;
   "") ;;
-  *) echo "未知参数: $1（支持 --frontend-only / --backend-only / --help）"; exit 1 ;;
+  *) echo "未知参数: $1（支持 --frontend-only / --backend-only / --desktop / --help）"; exit 1 ;;
 esac
+
+if [ "$MODE" = "desktop" ]; then
+  echo "==> [1/2] 构建 NSIS 安装包（npm run build + electron-builder）"
+  npm run build
+  ELECTRON_MIRROR="${ELECTRON_MIRROR:-https://npmmirror.com/mirrors/electron/}" \
+    npx electron-builder --win nsis
+  SETUP=$(ls desktop-release/classinfo-board-setup-*.exe 2>/dev/null | head -1)
+  [ -n "$SETUP" ] || { echo "✗ 未找到安装包产物 desktop-release/classinfo-board-setup-*.exe"; exit 1; }
+  VERSION=$(node -p "require('./package.json').version")
+  SHA=$(sha256sum "$SETUP" | awk '{print $1}')
+  EXE_NAME="classinfo-board-setup-${VERSION}.exe"
+  NOTES="${DESKTOP_NOTES:-}"
+  echo "==> [2/2] 上传安装包与 latest.json 到 $HOST:~/classinfo-board/desktop-update/"
+  ssh "$HOST" "mkdir -p ~/$REMOTE_DIR/desktop-update"
+  scp -q "$SETUP" "$HOST:~/classinfo-board/desktop-update/$EXE_NAME"
+  node -e "
+    const fs = require('fs');
+    const notes = process.argv[2] || '';
+    fs.writeFileSync('desktop-update-latest.json', JSON.stringify({
+      version: process.argv[1],
+      url: '/desktop-update/' + process.argv[3],
+      sha256: process.argv[4],
+      notes,
+      publishedAt: new Date().toISOString()
+    }, null, 2));
+  " "$VERSION" "$EXE_NAME" "$SHA" "$NOTES"
+  scp -q desktop-update-latest.json "$HOST:~/classinfo-board/desktop-update/latest.json"
+  rm -f desktop-update-latest.json
+  echo "==> 验证"
+  sleep 2
+  CODE=$(curl -s -m 8 -o /dev/null -w '%{http_code}' "https://class.rickylin.top/desktop-update/latest.json")
+  [ "$CODE" = "200" ] || { echo "✗ latest.json 验证失败：HTTP $CODE"; exit 1; }
+  echo "✓ 桌面端更新已发布：latest.json 200，安装包 $EXE_NAME（版本 $VERSION）"
+  echo "  已装用户将在应用内收到更新提示；新用户从该安装包安装。"
+  exit 0
+fi
 
 echo "==> [1/4] 本地构建（npm run build）"
 npm run build >/dev/null
