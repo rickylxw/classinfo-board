@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -284,7 +285,7 @@ fun ScheduleScreen(pad: PaddingValues, onNeedLogin: () -> Unit) {
         }
 
         // 周网格（横向滚动；节次列 + 7 天列）
-        Row(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+        Row(Modifier.weight(1f).fillMaxSize().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
             // 节次列
             Column(Modifier.width(24.dp)) {
                 Box(Modifier.height(HEADER_H.dp))
@@ -355,6 +356,31 @@ fun ScheduleScreen(pad: PaddingValues, onNeedLogin: () -> Unit) {
             }
         }
     }
+
+        // 本周 DDL（我的 + 班级同步）渲染（此前算出未画）
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("⏰ 本周 DDL", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Spacer(Modifier.weight(1f))
+            Text(ddlItems.size.toString() + " 项", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (ddlItems.isEmpty()) {
+            Text("本周没有 DDL", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+        } else {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                for (d0 in ddlItems) {
+                    Card(Modifier.fillMaxWidth().padding(vertical = 3.dp), shape = RoundedCornerShape(10.dp)) {
+                        Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(8.dp).background(colorOf(d0.color), CircleShape))
+                            Spacer(Modifier.width(8.dp))
+                            Text(d0.title, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text(d0.courseName, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(" · " + d0.at.format(DateTimeFormatter.ofPattern("EEE HH:mm")), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
 
     calMsg?.let { msg ->
         AlertDialog(

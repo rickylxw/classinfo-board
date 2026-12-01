@@ -1,13 +1,9 @@
 package io.github.rickylxw.classinfoboard.ui
 
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.animation.AnimatedContent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DateRange
@@ -26,6 +22,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -34,6 +31,7 @@ import io.github.rickylxw.classinfoboard.data.Repo
 import io.github.rickylxw.classinfoboard.data.Updater
 import io.github.rickylxw.classinfoboard.ui.screens.AddAssignmentDialog
 import io.github.rickylxw.classinfoboard.ui.screens.CourseDetailScreen
+import io.github.rickylxw.classinfoboard.ui.screens.CourseDialog
 import io.github.rickylxw.classinfoboard.ui.screens.DashboardScreen
 import io.github.rickylxw.classinfoboard.ui.screens.FeedbackDialog
 import io.github.rickylxw.classinfoboard.ui.screens.LoginScreen
@@ -47,6 +45,7 @@ fun AppRoot() {
     var loggedIn by remember { mutableStateOf(Prefs.loggedIn) }
     var tab by rememberSaveable { mutableIntStateOf(0) } // 0 仪表盘 1 日程 2 设置
     var showAdd by remember { mutableStateOf(false) }
+    var showCourse by remember { mutableStateOf(false) }
     var showFeedback by remember { mutableStateOf(false) }
     var feedbackText by remember { mutableStateOf("") }
     var detailCourseId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -61,8 +60,11 @@ fun AppRoot() {
     }
 
     if (!loggedIn) {
-        LoginScreen(onLoggedIn = { loggedIn = true; tab = 0 })
+        LoginScreen(onLoggedIn = { loggedIn = true; tab = 0; detailCourseId = null })
     } else {
+        // SaveableStateHolder：切页签保存各页滚动位置/输入状态，回来即恢复
+        val sh = rememberSaveableStateHolder()
+
         Scaffold(
             bottomBar = {
                 NavigationBar {
@@ -89,35 +91,34 @@ fun AppRoot() {
                 }
             }
         ) { pad: PaddingValues ->
-            AnimatedContent(
-                targetState = tab,
-                transitionSpec = {
-                    (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 24 })
-                        .togetherWith(fadeOut(tween(90)))
-                },
-                label = "tab"
-            ) { t ->
-                when (t) {
-                    0 -> DashboardScreen(
-                        pad,
-                        onNeedLogin = { Repo.reset(); loggedIn = false },
-                        onFeedback = { prefill -> feedbackText = prefill; showFeedback = true },
-                        onOpenCourse = { detailCourseId = it },
-                        onOpenSettings = { tab = 2 })
-                    1 -> ScheduleScreen(pad, onNeedLogin = { Repo.reset(); loggedIn = false })
-                    else -> SettingsScreen(
-                        pad,
-                        onLoggedOut = { Repo.reset(); loggedIn = false },
-                        onFeedback = { prefill -> feedbackText = prefill; showFeedback = true })
+            androidx.compose.animation.Crossfade(targetState = tab, animationSpec = tween(160), label = "tab") { t ->
+                sh.SaveableStateProvider("tab" + t) {
+                    when (t) {
+                        0 -> DashboardScreen(
+                            pad,
+                            onNeedLogin = { Repo.reset(); loggedIn = false },
+                            onFeedback = { prefill -> feedbackText = prefill; showFeedback = true },
+                            onOpenCourse = { detailCourseId = it },
+                            onNewCourse = { showCourse = true },
+                            onOpenSettings = { tab = 2 })
+                        1 -> ScheduleScreen(pad, onNeedLogin = { Repo.reset(); loggedIn = false })
+                        else -> SettingsScreen(
+                            pad,
+                            onLoggedOut = { Repo.reset(); loggedIn = false },
+                            onFeedback = { prefill -> feedbackText = prefill; showFeedback = true })
+                    }
                 }
             }
         }
 
         if (showAdd) AddAssignmentDialog(onDismiss = { showAdd = false })
+        if (showCourse) CourseDialog(existing = null, onDismiss = { showCourse = false })
     }
 
-    // 课程详情（全屏覆盖，返回回到原页签）
+
+    // 课程详情（全屏覆盖；BackHandler 让系统返回回到原页签而非退出）
     if (detailCourseId != null) {
+        BackHandler(enabled = true) { detailCourseId = null }
         CourseDetailScreen(
             courseId = detailCourseId!!,
             pad = PaddingValues(0.dp),

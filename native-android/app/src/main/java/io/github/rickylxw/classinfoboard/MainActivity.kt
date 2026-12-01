@@ -15,7 +15,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        Prefs.init(applicationContext)
         Updater.registerDownloadReceiver(applicationContext)
         Reminders.ensureChannel(applicationContext)
         Reminders.scheduleAlarm(applicationContext)

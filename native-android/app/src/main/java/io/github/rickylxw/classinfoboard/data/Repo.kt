@@ -25,6 +25,10 @@ object Repo {
     var busy by mutableStateOf(false); private set
 
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+    private val syncMapMapSerializer = kotlinx.serialization.builtins.MapSerializer(
+        kotlinx.serialization.serializer<kotlin.String>(),
+        SyncBoard.serializer()
+    )
     private val pendingIds = mutableSetOf<String>()   // 在途删除的条目不许被权威快照带回来（对齐 pendingRemovalIds）
 
     fun reset() {
@@ -37,6 +41,8 @@ object Repo {
     suspend fun ensureLoaded(force: Boolean = false) {
         if (!Prefs.loggedIn) return
         if (loadedOnce && !force) return
+        // 离线秒开：先把上次成功的数据从缓存载入（若内存为空），网络回来再覆盖
+        if (data == null) loadPersisted()
         busy = true; error = ""
         try {
             val me = Api.me()
@@ -47,6 +53,7 @@ object Repo {
             val ss = runCatching { Api.semStart() }.getOrNull()?.semStart
             semStart = ss?.takeIf { it.isNotBlank() } ?: Prefs.localSemStart
             loadedOnce = true
+            persist()
         } catch (e: Exception) {
             val m = e.message ?: "加载失败"
             error = m
@@ -58,6 +65,22 @@ object Repo {
         } finally {
             busy = false
             WidgetSync.saveCurrent()   // 快照落盘 + 刷新桌面小组件
+        }
+    }
+
+    /* ---------- 本地缓存（离线秒开）---------- */
+    private fun persist() {
+        val d = data ?: return
+        runCatching {
+            Prefs.cachedData = json.encodeToString(CloudData.serializer(), d)
+            Prefs.cachedSync = json.encodeToString(syncMap)
+        }
+    }
+
+    private fun loadPersisted() {
+        runCatching {
+            Prefs.cachedData?.let { data = json.decodeFromString(CloudData.serializer(), it) }
+            Prefs.cachedSync?.let { s -> syncMap = json.decodeFromString(syncMapMapSerializer, s) }
         }
     }
 

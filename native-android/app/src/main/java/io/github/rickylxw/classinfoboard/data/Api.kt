@@ -8,8 +8,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -87,8 +90,47 @@ object Api {
 
     suspend fun data(): CloudData = json.decodeFromString<CloudData>(exec("/data"))
 
-    suspend fun sync(): Map<String, SyncBoard> =
-        json.decodeFromString<Map<String, SyncBoard>>(exec("/sync"))
+    suspend fun sync(): Map<String, SyncBoard> {
+        // 后端返回数组（每项带 key），网页端也是逐项转 map——不能直接按 Map 解码
+        val arr = json.decodeFromString<List<JsonObject>>(exec("/sync"))
+        val out = mutableMapOf<String, SyncBoard>()
+        for (e in arr) {
+            val o = e.jsonObject
+            val key = o["key"]?.jsonPrimitive?.content ?: continue
+            val assignments = o["assignments"]?.jsonArray?.map { a ->
+                val ao = a.jsonObject
+                SyncAssignment(
+                    id = ao["id"]?.jsonPrimitive?.content ?: "",
+                    title = ao["title"]?.jsonPrimitive?.content ?: "",
+                    deadline = ao["deadline"]?.jsonPrimitive?.contentOrNull,
+                    requirement = ao["requirement"]?.jsonPrimitive?.contentOrNull
+                )
+            } ?: emptyList()
+            val files = o["files"]?.jsonArray?.map { f ->
+                val fo = f.jsonObject
+                SyncFile(
+                    id = fo["id"]?.jsonPrimitive?.content ?: "",
+                    name = fo["name"]?.jsonPrimitive?.content ?: "",
+                    size = fo["size"]?.jsonPrimitive?.longOrNull ?: 0L
+                )
+            } ?: emptyList()
+            val groups = o["groups"]?.jsonArray?.map { g ->
+                val go = g.jsonObject
+                SyncGroup(
+                    id = go["id"]?.jsonPrimitive?.contentOrNull,
+                    type = go["type"]?.jsonPrimitive?.contentOrNull,
+                    num = go["num"]?.jsonPrimitive?.contentOrNull,
+                    link = go["link"]?.jsonPrimitive?.contentOrNull,
+                    note = go["note"]?.jsonPrimitive?.contentOrNull
+                )
+            } ?: emptyList()
+            out[key] = SyncBoard(
+                from = o["from"]?.jsonPrimitive?.contentOrNull ?: "",
+                assignments = assignments, files = files, groups = groups
+            )
+        }
+        return out
+    }
 
     suspend fun semStart(): SemStartResp = json.decodeFromString<SemStartResp>(exec("/semstart"))
 

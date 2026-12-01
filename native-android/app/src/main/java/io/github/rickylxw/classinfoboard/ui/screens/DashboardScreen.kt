@@ -83,6 +83,7 @@ fun DashboardScreen(
     onNeedLogin: () -> Unit,
     onFeedback: (String) -> Unit = {},
     onOpenCourse: (String) -> Unit = {},
+    onNewCourse: () -> Unit = {},
     onOpenSettings: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
@@ -242,9 +243,8 @@ fun DashboardScreen(
             }
         }
 
-        // 课程快捷入口
-        if (d.courses.isNotEmpty()) {
-            LazyRow(
+        // 课程快捷入口（搜索过滤）＋新建课程
+        LazyRow(
                 Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(16.dp, 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -263,8 +263,20 @@ fun DashboardScreen(
                         }
                     }
                 }
+                item {
+                    Surface(
+                        onClick = onNewCourse,
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            "+ 新建课程", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
             }
-        }
 
         // 待办区标题
         Row(

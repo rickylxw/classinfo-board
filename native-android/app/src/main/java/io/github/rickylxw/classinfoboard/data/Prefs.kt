@@ -68,6 +68,17 @@ object Prefs {
         set(v) = if (v.isNullOrBlank()) sp.edit().remove("widgetSnapshot").apply()
                  else sp.edit().putString("widgetSnapshot", v).apply()
 
+    /* ---------- 离线秒开缓存（最近一次成功的云端数据） ---------- */
+    var cachedData: String?
+        get() = sp.getString("cachedData", null)
+        set(v) = if (v.isNullOrBlank()) sp.edit().remove("cachedData").apply()
+                 else sp.edit().putString("cachedData", v).apply()
+
+    var cachedSync: String?
+        get() = sp.getString("cachedSync", null)
+        set(v) = if (v.isNullOrBlank()) sp.edit().remove("cachedSync").apply()
+                 else sp.edit().putString("cachedSync", v).apply()
+
     /* ---------- 提醒通知 ---------- */
     var remindersOn: Boolean
         get() = sp.getBoolean("remindersOn", true)
