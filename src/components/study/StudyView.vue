@@ -24,7 +24,7 @@ import * as KnowledgeExtractor from '../../study/engine/knowledge.js'
 import { renderMd } from '../../study/engine/markdown.js'
 import { visionExtract, ocrImage, ocrToQuestion } from '../../study/engine/ocr.js'
 import { chatCompletion } from '../../study/engine/ai.js'
-import { buildItems, matchCourse } from '../../study/engine/boardItems.js'
+import { buildItems, matchCourse, boardKeyOf, buildBoardSubmitMarkdown } from '../../study/engine/boardItems.js'
 import MindMap from './MindMap.vue'
 
 const Q_TYPE_LIST = ['选择', '填空', '判断', '计算', '简答', '思考', '例题', '习题', '其他']
@@ -632,6 +632,26 @@ async function confirmBoardPush() {
   }
 }
 
+/* 一键投稿：本课程全部考点/题目合成一份作业投到共享板（自动按 课程名+教师 对齐板子，走审核后全班可见） */
+const submittingBoard = ref(false)
+async function quickBoardSubmit() {
+  const course = activeCourse.value
+  if (!course || submittingBoard.value) return
+  const { pts, questions } = courseAggregates()
+  if (!pts.length && !questions.length) { showToast('还没有可投稿的内容，先导入课件分析生成考点/题目', 'error'); return }
+  submittingBoard.value = true
+  try {
+    await boardEnsure()
+    await api.submitBoardAssignment(boardKeyOf(course), {
+      title: `📚 学习助手：${course.name} 考点与练习题`,
+      requirement: buildBoardSubmitMarkdown(course.name, pts, questions),
+    })
+    showToast('已投稿到共享板，审核通过后全班可见')
+  } catch (e) {
+    showToast('投稿失败：' + e.message, 'error')
+  } finally { submittingBoard.value = false }
+}
+
 const boardFileBoards = ref([])
 const boardFileCourse = ref('')
 const pullingId = ref('')
@@ -1098,6 +1118,7 @@ onBeforeUnmount(() => {
           </button>
           <button v-if="kpTab === 'points'" class="btn sm" :disabled="!kpList.length" @click="exportKP">⬇ 考点清单</button>
           <button v-else class="btn sm" :disabled="!qList.length" @click="exportBoard">⬇ Board JSON</button>
+          <button class="btn sm primary" :disabled="submittingBoard" title="把本课程全部考点与题目合成一份作业投稿到共享板，审核通过后全班可见" @click="quickBoardSubmit">{{ submittingBoard ? '投稿中…' : '📤 一键投稿' }}</button>
         </div>
         <div class="muted" style="font-size:12px;margin-bottom:8px;">
           <template v-if="kpTab === 'points'">{{ deck?.kpSource === 'ai' ? '来源：AI 提取' : '来源：本地规则（重点动词 / 考点词 / 定义 / 对比表 / 小结 / 作业）' }}</template>
@@ -1157,6 +1178,7 @@ onBeforeUnmount(() => {
             <button class="btn sm primary" @click="pickImages">📷 导入题目图片</button>
             <input ref="imgInput" type="file" accept="image/*" multiple hidden @change="onImages">
             <button class="btn sm" :disabled="!activeCourse || !bankItems.length" @click="openBoardPush">🚀 推送到 Board</button>
+            <button class="btn sm primary" :disabled="!activeCourse || submittingBoard" @click="quickBoardSubmit">📤 一键投稿到共享板</button>
             <button class="btn sm" :disabled="!bankItems.length" @click="exportCourseBoard">⬇ Board JSON</button>
           </div>
         </div>

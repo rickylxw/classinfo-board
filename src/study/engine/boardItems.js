@@ -73,3 +73,45 @@ export function buildItems(boardCourseId, courseName, points, questions) {
   }
   return items
 }
+
+/**
+ * 一键投稿：全部考点 + 题目合成一份共享板作业正文（Markdown，≤19000 字符）。
+ * 与 buildItems 的展示格式一致，但聚合成单条投稿而非多条作业。
+ */
+export function buildBoardSubmitMarkdown(courseName, points, questions) {
+  const pts = points || []
+  const qs = (questions || []).filter(q => String(q.text || '').trim())
+  let md = `## 📚 学习助手投稿（${courseName}）\n\n> 考点 ${pts.length} 个 · 题目 ${qs.length} 道 · 由课件分析生成\n`
+  if (pts.length) {
+    const groups = [[3, '★★★ 高频必考'], [2, '★★ 重点掌握'], [1, '★ 了解即可']]
+    let done = 0
+    for (const [stars, label] of groups) {
+      const list = pts.filter(p => p.importance === stars)
+      if (!list.length) continue
+      md += `\n### ${label}\n`
+      for (const p of list) {
+        const meta = (p.tags || []).join(' / ')
+        md += `- [P${p.slide ?? '?'}] ${p.text}${meta ? `（${meta}）` : ''}\n`
+      }
+      done += list.length
+    }
+    if (done < pts.length) {
+      md += `\n### 其他\n`
+      for (const p of pts) if (!p.importance) md += `- [P${p.slide ?? '?'}] ${p.text}\n`
+    }
+  }
+  if (qs.length) {
+    md += `\n## ✏️ 练习题\n`
+    qs.forEach((q, i) => {
+      const text = String(q.text || '').trim()
+      md += `\n### ${i + 1}. ${q.type ? q.type + '｜' : ''}${text}\n`
+      if (q.md) md += q.md + '\n'
+      if (q.solution) md += '\n💡 **解题方式**：' + q.solution + '\n'
+      const kps = q.knowledgePoints || q.points || []
+      if (kps.length) md += '\n📌 **关联知识点**：' + kps.join('、') + '\n'
+      if (q.deck) md += '\n> 来源：' + q.deck + (q.slide != null ? ` · P${q.slide}` : '') + '\n'
+    })
+  }
+  if (md.length > 19000) md = md.slice(0, 18900) + '\n\n> （内容过长已截断）'
+  return md
+}
