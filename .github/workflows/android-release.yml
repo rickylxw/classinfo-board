@@ -21,6 +21,16 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Verify versionName matches tag
+        run: |
+          VER=$(grep -oP 'versionName = "\K[0-9.]+' native-android/app/build.gradle.kts)
+          EXPECTED="${GITHUB_REF_NAME#native-v}"
+          if [ "$VER" != "$EXPECTED" ]; then
+            echo "::error::版本不匹配：build.gradle versionName=$VER，但标签要求 $EXPECTED。请先升版本号再打标签。"
+            exit 1
+          fi
+          echo "版本校验通过：v$VER"
+
       - name: Install Android SDK components
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true

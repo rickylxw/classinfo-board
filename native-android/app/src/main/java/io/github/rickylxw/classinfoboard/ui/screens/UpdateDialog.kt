@@ -40,7 +40,7 @@ import io.github.rickylxw.classinfoboard.data.Updater
 fun UpdateDialog(onDismiss: () -> Unit) {
     val rel = Updater.available ?: return
     val ctx = LocalContext.current
-    val bodyText = rel.body?.takeIf { it.isNotBlank() } ?: "体验优化与问题修复。"
+    val bodyText = plainNotes(rel.body)
 
     // 打开时测两个下载源的延迟
     LaunchedEffect(rel.tagName) { Updater.measureLatencies(rel) }
@@ -168,6 +168,20 @@ private fun mirrorLatencySuffix(m: Mirror): String {
     if (m == Mirror.AUTO) return ""
     val l = if (m == Mirror.BOARD) Updater.latencyBoard else Updater.latencyGithub
     return " · " + (l?.let { "${it}ms" } ?: "×")
+}
+
+/** 轻量 Markdown 清洗：标题/列表/加粗转成纯文本易读形态（弹窗不做完整 Markdown 渲染） */
+private fun plainNotes(body: String?): String {
+    if (body.isNullOrBlank()) return "体验优化与问题修复。"
+    return body.lines().joinToString("\n") { line ->
+        when {
+            line.startsWith("### ") -> "· " + line.removePrefix("### ")
+            line.startsWith("## ") -> "▍" + line.removePrefix("## ")
+            line.startsWith("# ") -> "▍" + line.removePrefix("# ")
+            line.startsWith("- ") -> "• " + line.drop(2)
+            else -> line
+        }
+    }.replace("**", "")
 }
 
 private fun mbText(): String {
