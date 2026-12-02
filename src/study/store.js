@@ -119,7 +119,7 @@ try {
   study.settings.ai = Object.assign({ baseUrl: '', apiKey: '', model: '', visionModel: '' }, saved.ai)
   study.settings.board = Object.assign({ xh: '', password: '', webOrigin: '' }, saved.board)
 } catch (e) { /* 忽略损坏的本地配置 */ }
-watch(() => study.settings, v => localStorage.setItem(SETTINGS_KEY, JSON.stringify(v)), { deep: true })
+vueWatch(() => study.settings, v => localStorage.setItem(SETTINGS_KEY, JSON.stringify(v)), { deep: true })
 
 /* ---------------- 掌握状态持久化与迁移 ---------------- */
 function persistMastery() {

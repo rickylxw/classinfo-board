@@ -1,9 +1,8 @@
 <script setup>
-import { reactive, ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { store, initStore, initSession } from './store'
+import { reactive, ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { store, initStore, initSession, onSyncBroadcast } from './store'
 import { session } from './api'
 import { startScheduleFeed } from './desktop'
-import { onSyncBroadcast } from './api'
 import { syncStudyAuth, onCloudDataEvent, wipeStudyData } from './study/store'
 import TopBar from './components/TopBar.vue'
 import SideBar from './components/SideBar.vue'
