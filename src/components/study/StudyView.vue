@@ -646,7 +646,7 @@ async function openBoardFiles() {
   boardFileCourse.value = ''
   try {
     await boardEnsure()
-    const synced = await api.fetchSyncs()
+    const synced = await api.fetchSync()
     const boards = (synced || []).map(b => ({ key: b.key, from: b.from || '', files: (b.files || []).slice() }))
     const data = await api.fetchCloudData()
     boardCourses.value = (data.courses || []).slice().sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh'))
