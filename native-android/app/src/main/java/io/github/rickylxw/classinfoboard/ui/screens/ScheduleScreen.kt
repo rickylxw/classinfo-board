@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -355,9 +356,8 @@ fun ScheduleScreen(pad: PaddingValues, onNeedLogin: () -> Unit) {
                 }
             }
         }
-    }
 
-        // 本周 DDL（我的 + 班级同步）渲染（此前算出未画）
+        // 本周 DDL（我的 + 班级同步）：网格下方限高内滚——此前被画在主 Column 外，浮到屏幕顶上与顶栏叠在一起
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("⏰ 本周 DDL", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             Spacer(Modifier.weight(1f))
@@ -367,7 +367,10 @@ fun ScheduleScreen(pad: PaddingValues, onNeedLogin: () -> Unit) {
             Text("本周没有 DDL", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
         } else {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 150.dp).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+            ) {
                 for (d0 in ddlItems) {
                     Card(Modifier.fillMaxWidth().padding(vertical = 3.dp), shape = RoundedCornerShape(10.dp)) {
                         Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -381,6 +384,7 @@ fun ScheduleScreen(pad: PaddingValues, onNeedLogin: () -> Unit) {
                 }
             }
         }
+    }
 
     calMsg?.let { msg ->
         AlertDialog(
