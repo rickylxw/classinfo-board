@@ -43,7 +43,7 @@ fun UpdateDialog(onDismiss: () -> Unit) {
     val bodyText = plainNotes(rel.body)
 
     // 打开时测两个下载源的延迟
-    LaunchedEffect(rel.tagName) { Updater.measureLatencies(rel) }
+    LaunchedEffect(rel.tagName) { Updater.measureLatencies() }
 
     AlertDialog(
         onDismissRequest = { if (!Updater.downloading) onDismiss() },

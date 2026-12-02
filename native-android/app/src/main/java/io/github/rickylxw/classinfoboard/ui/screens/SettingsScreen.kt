@@ -1,5 +1,6 @@
 package io.github.rickylxw.classinfoboard.ui.screens
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,12 +14,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,10 +30,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import android.net.Uri
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rickylxw.classinfoboard.data.Api
+import io.github.rickylxw.classinfoboard.data.Mirror
 import io.github.rickylxw.classinfoboard.data.DEFAULT_SERVER
 import io.github.rickylxw.classinfoboard.data.Prefs
 import io.github.rickylxw.classinfoboard.data.Reminders
@@ -47,6 +53,9 @@ fun SettingsScreen(pad: PaddingValues, onLoggedOut: () -> Unit, onFeedback: (Str
     var remOn by rememberSaveable { mutableStateOf(Prefs.remindersOn) }
     var statusOn by rememberSaveable { mutableStateOf(Prefs.statusBarOn) }
     var permFor by rememberSaveable { mutableStateOf("reminders") }
+    var mirrorMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { Updater.measureLatencies() }
     val notifPerm = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -99,17 +108,59 @@ fun SettingsScreen(pad: PaddingValues, onLoggedOut: () -> Unit, onFeedback: (Str
             Column(Modifier.padding(16.dp)) {
                 Text("关于与更新", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "当前版本 v" + Updater.currentVersion(ctx) + "（更新包来源：GitHub Releases）",
+                    "当前版本 v" + Updater.currentVersion(ctx) + "（更新包来源：GitHub Releases / 板子中转）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
                 )
+
+                // 下载源镜像选择 + 实测延迟
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("下载源", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(10.dp))
+                    Box {
+                        OutlinedButton(onClick = { mirrorMenu = true }, enabled = !Updater.latencyTesting,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                            Text(Updater.mirror.label + mirrorLatencySuffix(Updater.mirror), fontSize = 13.sp)
+                        }
+                        DropdownMenu(expanded = mirrorMenu, onDismissRequest = { mirrorMenu = false }) {
+                            Mirror.entries.forEach { m ->
+                                DropdownMenuItem(
+                                    text = { Text(m.label + mirrorLatencySuffix(m)) },
+                                    onClick = { Updater.chooseMirror(m); mirrorMenu = false }
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    if (Updater.latencyTesting) {
+                        Text("测速中…", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Text(
+                    latencyText(),
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+
+                Spacer(Modifier.height(10.dp))
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                ) {
                     Button(onClick = {
                         scope.launch { updateMsg = Updater.check(ctx, manual = true) ?: "" }
                     }, enabled = !Updater.checking) { Text(if (Updater.checking) "检查中…" else "检查更新") }
-                    Spacer(Modifier.width(8.dp))
                     OutlinedButton(onClick = { onFeedback("") }) { Text("意见反馈") }
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            ctx.startActivity(
+                                android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                    Uri.parse(Prefs.serverUrl.trimEnd('/') + "/api/app-update/apk"))
+                            )
+                        }
+                    }) { Text("直接下载 APK") }
                 }
                 if (updateMsg.isNotBlank()) {
                     Text(updateMsg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
@@ -243,5 +294,37 @@ fun SettingsScreen(pad: PaddingValues, onLoggedOut: () -> Unit, onFeedback: (Str
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
+    }
+}
+
+/** 镜像选项后缀：显示实测延迟（组合期读取 Updater 状态，测速完成后自动刷新） */
+private fun mirrorLatencySuffix(m: Mirror): String {
+    val b = Updater.latencyBoard
+    val g = Updater.latencyGithub
+    return when (m) {
+        Mirror.AUTO -> when {
+            b == null && g == null -> ""
+            else -> "（最快 ${listOfNotNull(b, g).minOrNull()}ms）"
+        }
+        Mirror.BOARD -> when {
+            b != null -> "（${b}ms）"
+            Updater.latencyTesting -> "…"
+            else -> "（超时）"
+        }
+        Mirror.GITHUB -> when {
+            g != null -> "（${g}ms）"
+            Updater.latencyTesting -> "…"
+            else -> "（超时）"
+        }
+    }
+}
+
+/** 延迟总览文案（下拉框下方一行小字） */
+private fun latencyText(): String {
+    val b = Updater.latencyBoard
+    val g = Updater.latencyGithub
+    return when {
+        b == null && g == null -> if (Updater.latencyTesting) "正在测速…" else "未测得延迟：板子中转通常最稳"
+        else -> "延迟实测：板子中转 ${b?.let { "${it}ms" } ?: "不可达"} · GitHub 直连 ${g?.let { "${it}ms" } ?: "不可达"}"
     }
 }

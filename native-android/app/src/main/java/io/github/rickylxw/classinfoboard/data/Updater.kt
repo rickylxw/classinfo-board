@@ -75,6 +75,34 @@ object Updater {
     var latencyGithub by mutableStateOf<Int?>(null)
     var latencyTesting by mutableStateOf(false); private set
 
+    /** 并发测两个源的延迟（板子中转 = 小 JSON；GitHub 直连 = releases 页 HEAD） */
+    suspend fun measureLatencies() {
+        if (latencyTesting) return
+        latencyTesting = true
+        try {
+            coroutineScope {
+                val b = async(Dispatchers.IO) {
+                    timeOf(Prefs.serverUrl.trimEnd('/') + "/api/app-update/latest", head = false)
+                }
+                val g = async(Dispatchers.IO) {
+                    timeOf("https://github.com/rickylxw/classinfo-board/releases/latest", head = true)
+                }
+                latencyBoard = b.await()
+                latencyGithub = g.await()
+            }
+        } finally { latencyTesting = false }
+    }
+
+    private fun timeOf(url: String, head: Boolean): Int? {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        return runCatching {
+            val rb = Request.Builder().url(url)
+            if (head) rb.head()
+            client.newCall(rb.build()).execute().use { it.isSuccessful }
+            (SystemClock.elapsedRealtime() - t0).toInt()
+        }.getOrNull()
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -152,30 +180,6 @@ object Updater {
     }
 
     private fun urlEnc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
-
-    /** 并发测两个源的延迟（打开更新对话框时调用；结果进状态供 UI 显示） */
-    suspend fun measureLatencies(rel: GhRelease?) {
-        if (latencyTesting) return
-        latencyTesting = true
-        try {
-            coroutineScope {
-                val b = async(Dispatchers.IO) { timeOf(Prefs.serverUrl.trimEnd('/') + "/api/app-update/latest", head = false) }
-                val g = rel?.apkUrl?.let { u -> async(Dispatchers.IO) { timeOf(u, head = true) } }
-                latencyBoard = b.await()
-                latencyGithub = g?.await()
-            }
-        } finally { latencyTesting = false }
-    }
-
-    private fun timeOf(url: String, head: Boolean): Int? {
-        val t0 = SystemClock.elapsedRealtime()
-        return runCatching {
-            val rb = Request.Builder().url(url)
-            if (head) rb.head()
-            client.newCall(rb.build()).execute().use { it.isSuccessful }
-            ((SystemClock.elapsedRealtime() - t0)).toInt()
-        }.getOrNull()
-    }
 
     /** 应用内下载：回调（已下载字节, 总字节）；完成返回 APK 文件 */
     private suspend fun downloadApk(ctx: Context, rel: GhRelease, onProgress: (Long, Long) -> Unit): File =
