@@ -144,6 +144,21 @@ function pushFile(f) {
     ? publishExistingFile(courseKey.value, f)
     : submitExistingFile(courseKey.value, f, shareInfo.value.hasOwner)
 }
+
+/* 已投稿状态：待审（我的投稿队列）或已上架（班级同步同名内容）→ 隐藏 📤 防止重复投稿 */
+function boardFileState(name) {
+  if ((store.mySubs.files || []).some(x => x.name === name)) return 'pending'
+  if ((sharedFiles.value || []).some(x => x.name === name)) return 'published'
+  return null
+}
+function boardAssignState(title) {
+  if ((store.mySubs.assignments || []).some(x => x.title === title)) return 'pending'
+  const list = shareInfo.value.isOwner
+    ? (store.board[courseKey.value]?.assignments || [])
+    : (store.synced[courseKey.value]?.assignments || [])
+  if (list.some(x => x.title === title)) return 'published'
+  return null
+}
 const pushTitle = computed(() =>
   shareInfo.value.isOwner
     ? '发布到共享板（立即同步全班）'
@@ -352,8 +367,12 @@ function fileSub(f) {
               <button
                 class="icon-btn" title="归档（从列表收起，可在「归档」找回）"
                 @click="archiveAssignment(a.id)">📦</button>
+              <span
+                v-if="canPush && boardAssignState(a.title)"
+                class="badge" :class="boardAssignState(a.title) === 'pending' ? 'b-week' : 'b-done'"
+                title="已投稿到共享板">{{ boardAssignState(a.title) === 'pending' ? '已投稿' : '已上架' }}</span>
               <button
-                v-if="canPush"
+                v-else-if="canPush"
                 class="icon-btn" :title="pushTitle"
                 @click="pushAssignment(a)">📤</button>
               <button class="icon-btn" title="编辑" @click="emit('edit-assignment', a)">✏️</button>
@@ -691,8 +710,12 @@ function fileSub(f) {
                     v-if="f.kind === 'blob'"
                     class="icon-btn" :title="'分类：' + fileCategoryLabel(f.category) + '（点击更换）'"
                     @click="cycleFileCategory(f)">🏷️</button>
+                  <span
+                    v-if="canPush && f.kind === 'blob' && boardFileState(f.name)"
+                    class="badge" :class="boardFileState(f.name) === 'pending' ? 'b-week' : 'b-done'"
+                    :title="'已投稿到共享板：' + (boardFileState(f.name) === 'pending' ? '待审核' : '已上架同步')">{{ boardFileState(f.name) === 'pending' ? '已投稿' : '已上架' }}</span>
                   <button
-                    v-if="canPush && f.kind === 'blob'"
+                    v-else-if="canPush && f.kind === 'blob'"
                     class="icon-btn" :title="pushTitle"
                     @click="pushFile(f)">📤</button>
                   <button class="icon-btn" :title="f.kind === 'link' ? '打开链接' : '下载'" @click="downloadFile(f.id)">
