@@ -249,7 +249,7 @@ function reviewCardsLike(c) {
 function dueCountFor(c, now) { return reviewCardsLike(c).length }
 function normShort(t) { return String(t || '').trim().toLowerCase().replace(/s+/g, '').slice(0, 40) }
 function openStudyForCourse() {
-  presetCourseName.value = props.course.name
+  focusStudyCourse(props.course.name)
   store.view = { type: 'clh', id: null, q: '' }
 }
 /* 教学群（可多个）：负责人看自己维护的列表，成员看同步到的列表 */
