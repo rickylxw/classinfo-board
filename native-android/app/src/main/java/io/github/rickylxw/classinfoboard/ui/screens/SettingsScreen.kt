@@ -120,7 +120,7 @@ fun SettingsScreen(pad: PaddingValues, onLoggedOut: () -> Unit, onFeedback: (Str
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(10.dp))
                     Box {
-                        OutlinedButton(onClick = { mirrorMenu = true }, enabled = !Updater.latencyTesting,
+                        OutlinedButton(onClick = { mirrorMenu = true },
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                             Text(Updater.mirror.label + mirrorLatencySuffix(Updater.mirror), fontSize = 13.sp)
                         }
@@ -299,32 +299,22 @@ fun SettingsScreen(pad: PaddingValues, onLoggedOut: () -> Unit, onFeedback: (Str
 
 /** 镜像选项后缀：显示实测延迟（组合期读取 Updater 状态，测速完成后自动刷新） */
 private fun mirrorLatencySuffix(m: Mirror): String {
-    val b = Updater.latencyBoard
-    val g = Updater.latencyGithub
-    return when (m) {
-        Mirror.AUTO -> when {
-            b == null && g == null -> ""
-            else -> "（最快 ${listOfNotNull(b, g).minOrNull()}ms）"
-        }
-        Mirror.BOARD -> when {
-            b != null -> "（${b}ms）"
-            Updater.latencyTesting -> "…"
-            else -> "（超时）"
-        }
-        Mirror.GITHUB -> when {
-            g != null -> "（${g}ms）"
-            Updater.latencyTesting -> "…"
-            else -> "（超时）"
-        }
+    if (m == Mirror.AUTO) {
+        val best = Updater.latencies.values.filterNotNull().minOrNull() ?: return ""
+        return "（最快 ${best}ms）"
+    }
+    val l = Updater.latencies[m]
+    return when {
+        l != null -> "（${l}ms）"
+        Updater.latencyTesting -> "…"
+        else -> "（超时）"
     }
 }
 
-/** 延迟总览文案（下拉框下方一行小字） */
+/** 延迟总览文案（下拉框下方小字，自动换行） */
 private fun latencyText(): String {
-    val b = Updater.latencyBoard
-    val g = Updater.latencyGithub
-    return when {
-        b == null && g == null -> if (Updater.latencyTesting) "正在测速…" else "未测得延迟：板子中转通常最稳"
-        else -> "延迟实测：板子中转 ${b?.let { "${it}ms" } ?: "不可达"} · GitHub 直连 ${g?.let { "${it}ms" } ?: "不可达"}"
+    if (Updater.latencyTesting && Updater.latencies.isEmpty()) return "正在测速…"
+    return "延迟实测：" + Mirror.entries.filter { it != Mirror.AUTO }.joinToString(" · ") { m ->
+        m.label.removeSuffix(" 加速") + " " + (Updater.latencies[m]?.let { "${it}ms" } ?: "×")
     }
 }

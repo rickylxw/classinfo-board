@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,11 +44,14 @@ data class GhRelease(
     val apkName: String
 )
 
-/** 下载镜像 */
-enum class Mirror(val label: String, val key: String) {
+/** 下载镜像（ghPrefix = GitHub 直链前缀式加速代理：完整 github URL 直接拼在后面） */
+enum class Mirror(val label: String, val key: String, val ghPrefix: String? = null) {
     AUTO("自动（选最快）", "auto"),
     BOARD("板子中转", "board"),
-    GITHUB("GitHub 直连", "github");
+    GITHUB("GitHub 直连", "github"),
+    GHFAST("ghfast.top 加速", "ghfast", "https://ghfast.top/"),
+    GHPROXY_COM("gh-proxy.com 加速", "ghproxycom", "https://gh-proxy.com/"),
+    GHPROXY_NET("ghproxy.net 加速", "ghproxynet", "https://ghproxy.net/");
 
     companion object {
         fun fromKey(k: String): Mirror = entries.firstOrNull { it.key == k } ?: AUTO
@@ -71,24 +75,28 @@ object Updater {
 
     /* ---------- 镜像与延迟 ---------- */
     var mirror by mutableStateOf(Mirror.fromKey(Prefs.downloadMirror))
-    var latencyBoard by mutableStateOf<Int?>(null)      // ms，null=不可达/未测
-    var latencyGithub by mutableStateOf<Int?>(null)
+
+    /** 各镜像实测延迟（ms；null=不可达/未测，缺失=还没测） */
+    var latencies by mutableStateOf<Map<Mirror, Int?>>(emptyMap()); private set
     var latencyTesting by mutableStateOf(false); private set
 
-    /** 并发测两个源的延迟（板子中转 = 小 JSON；GitHub 直连 = releases 页 HEAD） */
+    /** 并发测所有源的延迟（板子 = 小 JSON；GitHub = releases 页 HEAD；代理 = 代理根 GET） */
     suspend fun measureLatencies() {
         if (latencyTesting) return
         latencyTesting = true
         try {
             coroutineScope {
-                val b = async(Dispatchers.IO) {
-                    timeOf(Prefs.serverUrl.trimEnd('/') + "/api/app-update/latest", head = false)
-                }
-                val g = async(Dispatchers.IO) {
-                    timeOf("https://github.com/rickylxw/classinfo-board/releases/latest", head = true)
-                }
-                latencyBoard = b.await()
-                latencyGithub = g.await()
+                val results = Mirror.entries.filter { it != Mirror.AUTO }.map { m ->
+                    async(Dispatchers.IO) {
+                        val url = when (m) {
+                            Mirror.BOARD -> Prefs.serverUrl.trimEnd('/') + "/api/app-update/latest"
+                            Mirror.GITHUB -> "https://github.com/rickylxw/classinfo-board/releases/latest"
+                            else -> m.ghPrefix!!
+                        }
+                        m to timeOf(url, head = m == Mirror.GITHUB)
+                    }
+                }.awaitAll()
+                latencies = results.toMap()
             }
         } finally { latencyTesting = false }
     }
@@ -158,25 +166,22 @@ object Updater {
         Prefs.downloadMirror = m.key
     }
 
-    /** 当前生效镜像（AUTO 时按延迟解析；都未知时优先板子——可达性最好） */
+    /** 当前生效镜像（AUTO 时按实测延迟解析；都未知时优先板子——可达性最好） */
     fun effectiveMirror(): Mirror = when (mirror) {
         Mirror.AUTO -> {
-            val b = latencyBoard
-            val g = latencyGithub
-            when {
-                b != null && (g == null || b <= g) -> Mirror.BOARD
-                g != null -> Mirror.GITHUB
-                else -> Mirror.BOARD
-            }
+            val best = Mirror.entries
+                .filter { it != Mirror.AUTO && latencies[it] != null }
+                .minByOrNull { latencies[it]!! }
+            best ?: Mirror.BOARD
         }
         else -> mirror
     }
 
-    fun resolveUrl(rel: GhRelease): String = when (effectiveMirror()) {
+    fun resolveUrl(rel: GhRelease): String = when (val m = effectiveMirror()) {
         Mirror.BOARD ->
             Prefs.serverUrl.trimEnd('/') +
                 "/api/app-update/download?tag=" + urlEnc(rel.tagName) + "&name=" + urlEnc(rel.apkName)
-        else -> rel.apkUrl
+        else -> m.ghPrefix?.let { it + rel.apkUrl } ?: rel.apkUrl
     }
 
     private fun urlEnc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")

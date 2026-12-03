@@ -155,18 +155,15 @@ fun UpdateDialog(onDismiss: () -> Unit) {
 
 @Composable
 private fun latencyText(): String {
-    val b = Updater.latencyBoard
-    val g = Updater.latencyGithub
-    return when {
-        Updater.latencyTesting -> "测速中…"
-        b == null && g == null -> "延迟：未测得"
-        else -> "延迟：板子 ${b?.let { "${it}ms" } ?: "×"} · GitHub ${g?.let { "${it}ms" } ?: "×"}"
+    if (Updater.latencyTesting && Updater.latencies.isEmpty()) return "测速中…"
+    return "延迟：" + Mirror.entries.filter { it != Mirror.AUTO }.joinToString(" · ") { m ->
+        m.label.removeSuffix(" 加速") + " " + (Updater.latencies[m]?.let { "${it}ms" } ?: "×")
     }
 }
 
 private fun mirrorLatencySuffix(m: Mirror): String {
     if (m == Mirror.AUTO) return ""
-    val l = if (m == Mirror.BOARD) Updater.latencyBoard else Updater.latencyGithub
+    val l = Updater.latencies[m]
     return " · " + (l?.let { "${it}ms" } ?: "×")
 }
 
