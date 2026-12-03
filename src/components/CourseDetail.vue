@@ -131,8 +131,8 @@ function catExpanded(c) {
 }
 function toggleCat(c) { fileCatOpen.value[c.id] = !catExpanded(c) }
 function toggleFilesAll() {
-  const anyOpen = fileCats.value.some(c => catExpanded(c))
-  filesMode.value = anyOpen ? 'collapsed' : 'open'
+  // 按钮文字的语义：当前显示「展开全部」→ 点击后全开；「收起全部」→ 全收
+  filesMode.value = filesAllCollapsed.value ? 'open' : 'collapsed'
   fileCatOpen.value = {}
 }
 function cycleFileCategory(f) {
