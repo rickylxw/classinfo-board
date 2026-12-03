@@ -79,6 +79,7 @@ fun CourseDetailScreen(courseId: String, pad: PaddingValues, onBack: () -> Unit,
     var showAdd by remember { mutableStateOf(false) }
     var showSubmit by remember { mutableStateOf(false) }
     var showEditCourse by remember { mutableStateOf(false) }
+    var editA by remember { mutableStateOf<io.github.rickylxw.classinfoboard.data.Assignment?>(null) }
     var confirmDeleteCourse by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<Assignment?>(null) }
     var showReqFor by remember { mutableStateOf<String?>(null) }
@@ -246,7 +247,8 @@ fun CourseDetailScreen(courseId: String, pad: PaddingValues, onBack: () -> Unit,
                         onToggleShowReq = { showReqFor = if (showReqFor == a.id) null else a.id },
                         onToggleDone = { run { Repo.toggleDone(a) } },
                         onArchive = { run { Repo.archive(a) } },
-                        onDelete = { confirmDelete = a }
+                        onDelete = { confirmDelete = a },
+                        onEdit = { editA = a }
                     )
                 }
             }
@@ -398,6 +400,9 @@ fun CourseDetailScreen(courseId: String, pad: PaddingValues, onBack: () -> Unit,
         if (showEditCourse) {
             CourseDialog(existing = course, onDismiss = { showEditCourse = false })
         }
+        if (editA != null) {
+            AddAssignmentDialog(existing = editA, onDismiss = { editA = null })
+        }
         if (confirmDeleteCourse) {
             AlertDialog(
                 onDismissRequest = { confirmDeleteCourse = false },
@@ -453,7 +458,8 @@ private fun DetailAssignmentRow(
     onToggleDone: () -> Unit,
     onArchive: () -> Unit,
     onDelete: (() -> Unit)?,
-    onCopy: (() -> Unit)? = null
+    onCopy: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null
 ) {
     var menu by remember { mutableStateOf(false) }
     val badge = ddlBadge(deadline, done)
@@ -517,6 +523,9 @@ private fun DetailAssignmentRow(
                     Icon(Icons.Filled.MoreVert, contentDescription = "更多")
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    onEdit?.let { edit ->
+                        DropdownMenuItem(text = { Text("✏️ 编辑") }, onClick = { menu = false; edit() })
+                    }
                     onCopy?.let { copy ->
                         DropdownMenuItem(text = { Text("📋 复制为我的作业") }, onClick = { menu = false; copy() })
                     }

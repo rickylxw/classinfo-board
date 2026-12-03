@@ -3,7 +3,10 @@ package io.github.rickylxw.classinfoboard.data
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -30,6 +33,7 @@ object Repo {
         SyncBoard.serializer()
     )
     private val pendingIds = mutableSetOf<String>()   // 在途删除的条目不许被权威快照带回来（对齐 pendingRemovalIds）
+    private val bg = CoroutineScope(Dispatchers.IO)   // 对话框秒关后的后台推送（不随 UI 作用域取消）
 
     fun reset() {
         data = null; syncMap = emptyMap(); semStart = null
@@ -177,6 +181,33 @@ object Repo {
         )
         mutate { it.copy(assignments = it.assignments + a) }
         pushOps(listOf(upsertOp(assignmentJson(a))))
+    }
+
+    /** 立即本地生效 + 后台推送：调用方秒回不等网络；失败 pushOps 会自动回滚重拉并 Toast */
+    fun addFast(title: String, courseId: String, deadline: String?, requirement: String = "") {
+        val a = Assignment(
+            id = uid(), courseId = courseId, title = title.trim(),
+            deadline = deadline?.takeIf { it.isNotBlank() },
+            status = "pending", requirement = requirement, archived = false
+        )
+        mutate { it.copy(assignments = it.assignments + a) }
+        bg.launch {
+            if (!pushOps(listOf(upsertOp(assignmentJson(a)))))
+                toast("保存失败：云端未同步（已恢复原状）")
+        }
+    }
+
+    /** 编辑作业：同 id 整体 upsert，立即本地生效 + 后台推送 */
+    fun updateFast(a: Assignment) {
+        mutate { it.copy(assignments = it.assignments.map { x -> if (x.id == a.id) a else x }) }
+        bg.launch {
+            if (!pushOps(listOf(upsertOp(assignmentJson(a)))))
+                toast("保存失败：云端未同步（已恢复原状）")
+        }
+    }
+
+    private fun toast(msg: String) = runCatching {
+        android.widget.Toast.makeText(Prefs.appCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
     }
 
     /** 班级同步项的个人完成状态（只影响自己，不回写共享板） */

@@ -84,7 +84,8 @@ fun DashboardScreen(
     onFeedback: (String) -> Unit = {},
     onOpenCourse: (String) -> Unit = {},
     onNewCourse: () -> Unit = {},
-    onOpenSettings: () -> Unit = {}
+    onOpenSettings: () -> Unit = {},
+    onEditAssignment: (io.github.rickylxw.classinfoboard.data.Assignment) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var opBusy by remember { mutableStateOf(false) }
@@ -324,7 +325,8 @@ fun DashboardScreen(
                         onToggleShowReq = { showReqFor = if (showReqFor == it.id) null else it.id },
                         onToggle = { p -> run { if (p.from == null) Repo.toggleDone(p.toAssignment(d)) else Repo.toggleSynced(p.syncId) } },
                         onArchive = { p -> run { if (p.from == null) Repo.archive(p.toAssignment(d)) else Repo.archiveSynced(p.syncId) } },
-                        onDelete = { confirmDelete = it }
+                        onDelete = { confirmDelete = it },
+                        onEdit = if (it.from == null) { { p -> run { onEditAssignment(p.toAssignment(d)) } } } else null
                     )
                 }
             }
@@ -423,7 +425,8 @@ private fun AssignmentRow(
     onToggleShowReq: () -> Unit,
     onToggle: (PendingItem) -> Unit,
     onArchive: (PendingItem) -> Unit,
-    onDelete: (PendingItem) -> Unit
+    onDelete: (PendingItem) -> Unit,
+    onEdit: ((PendingItem) -> Unit)? = null
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -530,6 +533,9 @@ private fun AssignmentRow(
                     Icon(Icons.Filled.MoreVert, contentDescription = "更多")
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (onEdit != null) {
+                        DropdownMenuItem(text = { Text("✏️ 编辑") }, onClick = { menu = false; onEdit(item) })
+                    }
                     if (item.from != null) {
                         DropdownMenuItem(text = { Text("📋 复制为我的作业") }, onClick = {
                             menu = false

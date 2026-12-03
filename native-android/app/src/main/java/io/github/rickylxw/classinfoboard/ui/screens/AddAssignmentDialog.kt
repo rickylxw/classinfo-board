@@ -31,37 +31,48 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.rickylxw.classinfoboard.data.Prefs
 import io.github.rickylxw.classinfoboard.data.Repo
-import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
-/* 添加作业：课程（含 📌 个人待办）+ 标题 + 截止（可空）。deadline 格式 yyyy-MM-ddTHH:mm 与 web 一致 */
+/* 添加/编辑作业：课程（含 📌 个人待办）+ 标题 + 截止（可空）。deadline 格式 yyyy-MM-ddTHH:mm 与 web 一致。
+ * 保存走 addFast/updateFast：本地立即生效秒关对话框，上云在后台推送（失败自动回滚并 Toast）。 */
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddAssignmentDialog(presetCourseId: String? = null, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
+fun AddAssignmentDialog(
+    existing: io.github.rickylxw.classinfoboard.data.Assignment? = null,
+    presetCourseId: String? = null,
+    onDismiss: () -> Unit
+) {
     val courses = Repo.data?.courses.orEmpty()
 
-    var courseId by remember { mutableStateOf(presetCourseId ?: courses.firstOrNull()?.id ?: "personal") }
-    var title by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf<LocalDate?>(null) }
-    var time by remember { mutableStateOf<LocalTime?>(LocalTime.of(23, 59)) }
+    var courseId by remember {
+        mutableStateOf(existing?.courseId ?: presetCourseId ?: courses.firstOrNull()?.id ?: "personal")
+    }
+    var title by remember { mutableStateOf(existing?.title ?: "") }
+    var date by remember {
+        mutableStateOf(existing?.deadline?.takeIf { it.isNotBlank() }?.let {
+            runCatching { LocalDate.parse(it.take(10)) }.getOrNull()
+        })
+    }
+    var time by remember {
+        mutableStateOf(existing?.deadline?.takeIf { it.isNotBlank() }?.let {
+            runCatching { LocalTime.parse(it.take(16).substring(11)) }.getOrNull()
+        } ?: LocalTime.of(23, 59))
+    }
     var showDate by remember { mutableStateOf(false) }
     var showTime by remember { mutableStateOf(false) }
     var showCourseMenu by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
 
     val courseName = when (courseId) {
         "personal" -> "📌 个人待办"
@@ -69,27 +80,21 @@ fun AddAssignmentDialog(presetCourseId: String? = null, onDismiss: () -> Unit) {
     }
 
     fun save() {
-        if (busy) return
         if (title.isBlank()) { err = "标题不能为空"; return }
         if (courseId != "personal" && courses.none { it.id == courseId }) { err = "请选择课程"; return }
         val ddl = date?.let { d ->
             val t = time ?: LocalTime.of(23, 59)
             d.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")) + "T" + t.format(DateTimeFormatter.ofPattern("HH:mm"))
         }
-        busy = true
-        scope.launch {
-            try {
-                Repo.add(title, courseId, ddl)
-                onDismiss()
-            } catch (e: Exception) {
-                err = e.message ?: "保存失败"
-            } finally { busy = false }
-        }
+        val ex = existing
+        if (ex != null) Repo.updateFast(ex.copy(title = title.trim(), courseId = courseId, deadline = ddl))
+        else Repo.addFast(title, courseId, ddl)
+        onDismiss()   // 本地已生效，秒关；上云失败会回滚并 Toast
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("添加作业") },
+        title = { Text(if (existing != null) "编辑作业" else "添加作业") },
         text = {
             Column {
                 // 课程选择（下拉）
@@ -140,7 +145,7 @@ fun AddAssignmentDialog(presetCourseId: String? = null, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            Button(onClick = { save() }, enabled = !busy) { Text("保存") }
+            Button(onClick = { save() }) { Text("保存") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

@@ -45,6 +45,7 @@ fun AppRoot() {
     var loggedIn by remember { mutableStateOf(Prefs.loggedIn) }
     var tab by rememberSaveable { mutableIntStateOf(0) } // 0 仪表盘 1 日程 2 设置
     var showAdd by remember { mutableStateOf(false) }
+    var editA by remember { mutableStateOf<io.github.rickylxw.classinfoboard.data.Assignment?>(null) }
     var showCourse by remember { mutableStateOf(false) }
     var showFeedback by remember { mutableStateOf(false) }
     var feedbackText by remember { mutableStateOf("") }
@@ -100,7 +101,8 @@ fun AppRoot() {
                             onFeedback = { prefill -> feedbackText = prefill; showFeedback = true },
                             onOpenCourse = { detailCourseId = it },
                             onNewCourse = { showCourse = true },
-                            onOpenSettings = { tab = 2 })
+                            onOpenSettings = { tab = 2 },
+                            onEditAssignment = { editA = it })
                         1 -> ScheduleScreen(pad, onNeedLogin = { Repo.reset(); loggedIn = false })
                         else -> SettingsScreen(
                             pad,
@@ -112,6 +114,7 @@ fun AppRoot() {
         }
 
         if (showAdd) AddAssignmentDialog(onDismiss = { showAdd = false })
+        editA?.let { a -> AddAssignmentDialog(existing = a, onDismiss = { editA = null }) }
         if (showCourse) CourseDialog(existing = null, onDismiss = { showCourse = false })
     }
 
