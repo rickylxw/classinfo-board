@@ -311,10 +311,15 @@ private fun mirrorLatencySuffix(m: Mirror): String {
     }
 }
 
-/** 延迟总览文案（下拉框下方小字，自动换行） */
+/** 延迟总览文案（下拉框下方小字，自动换行）；单项测完即上屏，未完成的测速中显示 … */
 private fun latencyText(): String {
     if (Updater.latencyTesting && Updater.latencies.isEmpty()) return "正在测速…"
     return "延迟实测：" + Mirror.entries.filter { it != Mirror.AUTO }.joinToString(" · ") { m ->
-        m.label.removeSuffix(" 加速") + " " + (Updater.latencies[m]?.let { "${it}ms" } ?: "×")
+        val l = Updater.latencies[m]
+        m.label.removeSuffix(" 加速") + " " + when {
+            l != null -> "${l}ms"
+            Updater.latencyTesting -> "…"
+            else -> "×"
+        }
     }
 }

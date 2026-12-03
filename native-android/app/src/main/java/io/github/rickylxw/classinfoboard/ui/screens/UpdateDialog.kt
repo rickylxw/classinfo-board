@@ -157,7 +157,12 @@ fun UpdateDialog(onDismiss: () -> Unit) {
 private fun latencyText(): String {
     if (Updater.latencyTesting && Updater.latencies.isEmpty()) return "测速中…"
     return "延迟：" + Mirror.entries.filter { it != Mirror.AUTO }.joinToString(" · ") { m ->
-        m.label.removeSuffix(" 加速") + " " + (Updater.latencies[m]?.let { "${it}ms" } ?: "×")
+        val l = Updater.latencies[m]
+        m.label.removeSuffix(" 加速") + " " + when {
+            l != null -> "${l}ms"
+            Updater.latencyTesting -> "…"
+            else -> "×"
+        }
     }
 }
 

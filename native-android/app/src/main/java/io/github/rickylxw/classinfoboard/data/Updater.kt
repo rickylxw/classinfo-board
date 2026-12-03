@@ -8,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,23 +79,24 @@ object Updater {
     var latencies by mutableStateOf<Map<Mirror, Int?>>(emptyMap()); private set
     var latencyTesting by mutableStateOf(false); private set
 
-    /** 并发测所有源的延迟（板子 = 小 JSON；GitHub = releases 页 HEAD；代理 = 代理根 GET） */
+    /** 并发测所有源的延迟（板子 = 小 JSON；GitHub = releases 页 HEAD；代理 = 代理根 GET）。
+     *  每个探测完成立即单项上屏（写回主线程，避免读改写竞态），不等全体测完。 */
     suspend fun measureLatencies() {
         if (latencyTesting) return
         latencyTesting = true
         try {
             coroutineScope {
-                val results = Mirror.entries.filter { it != Mirror.AUTO }.map { m ->
+                Mirror.entries.filter { it != Mirror.AUTO }.forEach { m ->
                     async(Dispatchers.IO) {
                         val url = when (m) {
                             Mirror.BOARD -> Prefs.serverUrl.trimEnd('/') + "/api/app-update/latest"
                             Mirror.GITHUB -> "https://github.com/rickylxw/classinfo-board/releases/latest"
                             else -> m.ghPrefix!!
                         }
-                        m to timeOf(url, head = m == Mirror.GITHUB)
+                        val r = timeOf(url, head = m == Mirror.GITHUB)
+                        withContext(Dispatchers.Main) { latencies = latencies + (m to r) }
                     }
-                }.awaitAll()
-                latencies = results.toMap()
+                }
             }
         } finally { latencyTesting = false }
     }
