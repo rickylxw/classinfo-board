@@ -29,11 +29,11 @@ export async function analyzeAndPublishBoardFile(key, fileId, fileName, { onProg
 
   prog(`正在下载「${fileName}」…`)
   const blob = await fetchBoardFileBlob(key, fileId)
-  const buf = await blob.arrayBuffer()
   const baseName = String(fileName).replace(/\.(pptx|pdf)$/i, '')
 
   prog(`正在解析「${fileName}」…`)
-  const slides = /\.pdf$/i.test(fileName) ? await parsePdf(buf) : await parsePptx(buf)
+  // parsePdf / JSZip 均可直接消费 Blob（parsePdf 内部自取 arrayBuffer）
+  const slides = /\.pdf$/i.test(fileName) ? await parsePdf(blob) : await parsePptx(blob)
   if (!slides || !slides.length) throw new Error('未能从文件中提取到文字内容')
 
   // 本地兜底：思维导图 + 考点 + 题目
