@@ -32,12 +32,21 @@ export async function analyzeAndPublishBoardFile(key, fileId, fileName, { onProg
   const baseName = String(fileName).replace(/\.(pptx|pdf)$/i, '')
 
   prog(`正在解析「${fileName}」…`)
-  // parsePdf / JSZip 均可直接消费 Blob（parsePdf 内部自取 arrayBuffer）
-  const slides = /\.pdf$/i.test(fileName) ? await parsePdf(blob) : await parsePptx(blob)
-  if (!slides || !slides.length) throw new Error('未能从文件中提取到文字内容')
+  // parsePdf / JSZip 均可直接消费 Blob（parsePdf 内部自取 arrayBuffer）；两者都返回 { title, slides }
+  const result = /\.pdf$/i.test(fileName)
+    ? await parsePdf(blob, { fallbackName: baseName, onProgress: (i, n) => prog(`正在解析第 ${i} / ${n} 页…`) })
+    : await parsePptx(blob, { onProgress: (i, n) => prog(`正在解析第 ${i} / ${n} 页…`) })
+  const slides = result.slides
+  if (!slides || !slides.length) throw new Error('未能从文件中提取到任何页面内容')
+  // 扫描版/图片型文件整本无文字层：解析器只会给出「无文本」占位页
+  const textLen = slides.reduce((n, s) =>
+    n + (s.items || []).reduce((m, it) => m + String(it.text || '').length, 0)
+      + (/无文本/.test(s.title) ? 0 : String(s.title || '').length), 0)
+  if (!textLen) throw new Error('该文件没有文字层（扫描版/图片型），暂无法自动提取')
 
-  // 本地兜底：思维导图 + 考点 + 题目
-  let tree = SummaryBuilder.buildTree(baseName, slides, { condense: true, includeNotes: false })
+  // 本地兜底：思维导图 + 考点 + 题目（标题优先用解析器识别的文档标题）
+  const deckTitle = result.title || baseName
+  let tree = SummaryBuilder.buildTree(deckTitle, slides, { condense: true, includeNotes: false })
   let points = KnowledgeExtractor.extractLocal(slides)
   let questions = KnowledgeExtractor.linkQuestions(KnowledgeExtractor.extractQuestions(slides), points)
 
@@ -46,8 +55,8 @@ export async function analyzeAndPublishBoardFile(key, fileId, fileName, { onProg
   if (aiReady) {
     // 1. AI 整理思维导图
     try {
-      prog(`AI 正在构建「${baseName}」思维导图…`)
-      const outline = SummaryBuilder.outlineText(baseName, slides, false).slice(0, 14000)
+      prog(`AI 正在构建「${deckTitle}」思维导图…`)
+      const outline = SummaryBuilder.outlineText(deckTitle, slides, false).slice(0, 14000)
       const raw = await chatCompletion(aiCfg, [
         { role: 'system', content: AI_MAP_SYSTEM },
         { role: 'user', content: outline },
