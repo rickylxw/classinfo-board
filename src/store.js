@@ -247,7 +247,11 @@ window.addEventListener('online', () => {
 function startSyncStream() {
   if (syncStream || !session.token) return   // 用户与管理员会话均可挂（管理台实时刷新依赖）
   try {
-    syncStream = api.openSyncStream(queueSyncPull, session.token, (...args) => { queueDataPull(); studyOnCloudData(...args) })
+    syncStream = api.openSyncStream(
+      () => { queueSyncPull(); import('./study/store.js').then(m => m.loadSharedStudy()).catch(() => {}) },
+      session.token,
+      (...args) => { queueDataPull(); studyOnCloudData(...args) }
+    )
     syncStream.onopen = () => { streamFails = 0 }
     syncStream.onerror = () => {
       streamFails++
@@ -329,11 +333,27 @@ export async function boardRemoveAssignment(key, id) {
   fetchSyncs()
   toast('共享作业已删除')
 }
+/* 已上架共享课件（.pptx/.pdf）自动 AI 整理并构建思维导图，全班共享（省 token） */
+function triggerAutoStudyAnalysis(key, fileId, fileName) {
+  if (!fileId || !/\.(pptx|pdf)$/i.test(String(fileName || ''))) return
+  import('./study/analyzeBoardFile.js').then(({ analyzeAndPublishBoardFile }) =>
+    analyzeAndPublishBoardFile(key, fileId, fileName, {
+      onProgress: msg => toast(msg),
+    }).then(res => {
+      if (res) toast(`「${fileName}」导图与考点已整理并共享给全班`)
+    }).catch(e => {
+      console.warn('[study] 自动分析失败:', e.message)
+      toast(`「${fileName}」自动整理失败，可在学习助手中重试`, 'error')
+    })
+  ).catch(() => {})
+}
+
 export async function boardAddFile(key, file) {
-  await api.boardUploadFile(key, file.name, file)
+  const r = await api.boardUploadFile(key, file.name, file)
   await loadBoard(key)
   fetchSyncs()
   toast('附件已上传并同步')
+  if (r?.id) triggerAutoStudyAnalysis(key, r.id, file.name)
 }
 export async function boardRemoveFile(key, id) {
   if (!confirm('删除这个共享附件？所有同学都会同步删除。')) return
@@ -426,10 +446,11 @@ export async function publishExistingFile(key, f) {
   if (!confirm(`把「${f.name}」直接发布到共享板附件？\n将立即同步给全班同学；你自己的这份文件不受影响。`)) return
   const blob = await getFileBlobById(f.id)
   if (!blob) { toast('文件内容在本机不可读（可能来自云端），请先下载后再发布', 'error'); return }
-  await api.boardUploadFile(key, f.name, blob)
+  const r = await api.boardUploadFile(key, f.name, blob)
   await loadBoard(key)
   fetchSyncs()
   toast('附件已发布并同步')
+  if (r?.id) triggerAutoStudyAnalysis(key, r.id, f.name)
 }
 export async function loadMySubmissions(key) {
   try {
@@ -439,10 +460,13 @@ export async function loadMySubmissions(key) {
 }
 export async function reviewBoardSubmission(key, type, id, approve, patch = {}) {
   const fn = type === 'file' ? api.reviewBoardFile : api.reviewBoardAssignment
-  await fn(key, id, approve, patch)
+  const r = await fn(key, id, approve, patch)
   await loadBoard(key)
   fetchSyncs()
   toast(approve ? '已通过并上架同步' : '已驳回该投稿')
+  if (type === 'file' && approve && r?.approvedFile) {
+    triggerAutoStudyAnalysis(r.approvedFile.key, r.approvedFile.id, r.approvedFile.name)
+  }
 }
 
 // 应用启动时恢复会话（App.vue onMounted 调用）

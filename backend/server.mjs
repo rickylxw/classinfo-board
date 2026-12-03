@@ -565,21 +565,81 @@ http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, id })
     }
     if (p === '/board/file/download' && req.method === 'GET') {
-      const s = userAuth(req)
-      if (!s) return json(res, 401, { error: '未登录或会话过期' })
+      const as = auth(req)
+      if (!as) return json(res, 401, { error: '未登录或会话过期' })
       const key = norm(url.searchParams.get('key'))
       const id = safeId(url.searchParams.get('id') || '')
       const board = shares.boards[key]
       if (!board || !board.files.some(f => f.id === id)) return json(res, 404, { error: '附件不存在' })
-      // 仅同名同教师课程的同学（或负责人本人）可下载
-      const me = await loadAccount(s.xh)
-      const isMember = (me?.data?.courses || []).some(c => courseKey(c) === key) || isOwner(s.xh, key)
+      // 仅同名同教师课程的同学、负责人本人或管理员可下载
+      const me = as.admin ? null : await loadAccount(as.xh)
+      const isMember = as.admin || (me?.data?.courses || []).some(c => courseKey(c) === key) || isOwner(as.xh, key)
       if (!isMember) return json(res, 403, { error: '仅本课程成员可下载' })
       const fp = path.join(boardDir(key), id)
       if (!existsSync(fp)) return json(res, 404, { error: '附件文件缺失' })
       const buf = await readFile(fp)
       fileHeaders(res, board.files.find(f => f.id === id)?.name)
       return res.end(buf)
+    }
+    /* 共享课件 AI 导图/考点/题目：仅负责人或管理员可写入，全班共享（省 token） */
+    if (p === '/board/file/study' && req.method === 'PUT') {
+      const as = auth(req)
+      if (!as) return json(res, 401, { error: '未登录或会话过期' })
+      const body = await readJson(req, 4 * 1024 * 1024)
+      const key = norm(body.key)
+      const id = safeId(String(body.fileId || body.id || ''))
+      if (!as.admin && !isOwner(as.xh, key)) return json(res, 403, { error: '仅课程负责人或管理员可发布课件分析' })
+      const board = shares.boards[key]
+      const file = board?.files?.find(f => f.id === id)
+      if (!file) return json(res, 404, { error: '共享附件不存在' })
+      if (!body.study || typeof body.study !== 'object') return json(res, 400, { error: '分析数据格式不正确' })
+      file.study = {
+        status: String(body.study.status || 'ready').slice(0, 16),
+        analyzedAt: Number(body.study.analyzedAt) || Date.now(),
+        analyzedBy: as.admin ? '管理员' : maskXh(as.xh),
+        tree: body.study.tree || null,
+        points: Array.isArray(body.study.points) ? body.study.points.slice(0, 300) : [],
+        questions: Array.isArray(body.study.questions) ? body.study.questions.slice(0, 300) : [],
+        slideCount: Number(body.study.slideCount) || 0,
+        err: body.study.err ? String(body.study.err).slice(0, 200) : '',
+      }
+      saveShares()
+      console.log(`[study] ${as.admin ? '管理员' : as.xh} 发布共享课件分析 ${key} :: ${file.name} (${file.study.points.length} 考点, ${file.study.questions.length} 题)`)
+      return json(res, 200, { ok: true, study: file.study })
+    }
+    /* 获取当前账号所有课程对应的已审核通过共享课件及 AI 分析结果 */
+    if (p === '/board/study' && req.method === 'GET') {
+      const as = auth(req)
+      if (!as) return json(res, 401, { error: '未登录或会话过期' })
+      const out = []
+      if (as.admin) {
+        for (const [key, board] of Object.entries(shares.boards || {})) {
+          if (!board?.files?.length) continue
+          out.push({
+            key,
+            courseName: key.split('::')[0] || key,
+            canAnalyze: true,
+            files: board.files.map(f => ({ id: f.id, name: f.name, size: f.size, uploadedAt: f.uploadedAt || 0, study: f.study || null }))
+          })
+        }
+      } else {
+        const me = await loadAccount(as.xh)
+        const seen = new Set()
+        for (const c of me?.data?.courses || []) {
+          const key = courseKey(c)
+          if (seen.has(key)) continue
+          seen.add(key)
+          const board = shares.boards[key]
+          out.push({
+            key,
+            courseId: c.id,
+            courseName: c.name,
+            canAnalyze: isOwner(as.xh, key),
+            files: (board?.files || []).map(f => ({ id: f.id, name: f.name, size: f.size, uploadedAt: f.uploadedAt || 0, study: f.study || null }))
+          })
+        }
+      }
+      return json(res, 200, { boards: out })
     }
     if (p === '/board/file/delete' && req.method === 'POST') {
       const as = auth(req)
@@ -688,7 +748,7 @@ http.createServer(async (req, res) => {
         await unlink(path.join(boardDir(key), safeId(String(item.id)))).catch(() => {})
       }
       saveShares()
-      return json(res, 200, { ok: true, published })
+      return json(res, 200, { ok: true, published, approvedFile: published ? { key, id: item.id, name: item.name } : null })
     }
     /* 成员查看自己的待审投稿 */
     if (p === '/board/submissions' && req.method === 'GET') {

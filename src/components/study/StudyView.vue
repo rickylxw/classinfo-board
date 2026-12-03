@@ -10,13 +10,14 @@ import * as api from '../../api.js'
 import * as db from '../../study/engine/db.js'
 import {
   study, activeCourse, activeDeck,
-  loadStudyCourses, loadAttempts, saveCourse, saveActive,
+  loadStudyCourses, loadSharedStudy, loadAttempts, saveCourse, saveActive,
   openDeck, openBank, goMap, openReview, openStats,
   removeStudyCourse, setCloudToken, setStudyAuthToken,
   cloudPushNow, cloudPullNow, scheduleCloudPush, onCloudDataEvent,
   loadMasteryLocal, reviewCards, reviewSession, markCard,
   presetCourseName, findStudyCourseByName, ensureStudyCourseByName,
 } from '../../study/store.js'
+import { analyzeAndPublishBoardFile, isAnalyzableFile } from '../../study/analyzeBoardFile.js'
 import { parsePptx } from '../../study/engine/pptx.js'
 import { parsePdf } from '../../study/engine/pdfdoc.js'
 import * as SummaryBuilder from '../../study/engine/summary.js'
@@ -985,11 +986,41 @@ const groupChip = computed(() => {
 })
 
 /* ---------- 生命周期 ---------- */
+const currentSharedBoard = computed(() => {
+  const c = activeCourse.value
+  if (!c) return null
+  return study.sharedBoards.find(b => b.key === c.boardKey || b.courseName === c.name) || null
+})
+const unanalyzedSharedFiles = computed(() => {
+  const b = currentSharedBoard.value
+  if (!b) return []
+  return (b.files || []).filter(f => isAnalyzableFile(f.name) && !(f.study && f.study.status === 'ready'))
+})
+const analyzingFileId = ref('')
+async function analyzeSharedFile(file) {
+  const b = currentSharedBoard.value
+  if (!b || !file || analyzingFileId.value) return
+  analyzingFileId.value = file.id
+  try {
+    await analyzeAndPublishBoardFile(b.key, file.id, file.name, {
+      onProgress: msg => { loadingText.value = msg },
+    })
+    await loadSharedStudy()
+    showToast(`「${file.name}」导图与考点已整理并共享给全班`)
+  } catch (e) {
+    showToast('分析失败：' + e.message, 'error')
+  } finally {
+    loadingText.value = ''
+    analyzingFileId.value = ''
+  }
+}
+
 let keyHandler = null
 onMounted(async () => {
   setStudyAuthToken(session.token)
   setCloudToken(session.token)
   await loadStudyCourses()
+  await loadSharedStudy()
   await loadAttempts()
   if (presetCourseName.value) {
     const name = presetCourseName.value
@@ -1009,13 +1040,9 @@ onMounted(async () => {
     if (e.key === 'Escape') { exportMenu.value = false; showAI.value = false; previewImage.value = null }
   }
   document.addEventListener('keydown', keyHandler)
-  // 同账号其他设备改了学习数据 → 云端事件到达时自动对齐
-  offCloud = onCloudDataEvent(() => onCloudDataEvent())
 })
-let offCloud = null
 onBeforeUnmount(() => {
   if (keyHandler) document.removeEventListener('keydown', keyHandler)
-  if (offCloud) offCloud()
 })
 </script>
 
@@ -1050,6 +1077,21 @@ onBeforeUnmount(() => {
         </span>
         <input class="rename-input" v-if="renamingId === c.id" v-model="renameValue"
                @keydown.enter="confirmRename(c)" @blur="confirmRename(c)" :ref="el => setRenameEl(el)">
+      </div>
+      <div v-if="unanalyzedSharedFiles.length" class="shared-pending-box">
+        <div class="shared-pending-head">
+          <span>📎 已审核通过的共享课件（待整理：{{ unanalyzedSharedFiles.length }}）</span>
+          <span class="muted">全班共享一份 AI 导图与考点，避免重复耗 token</span>
+        </div>
+        <div v-for="f in unanalyzedSharedFiles" :key="f.id" class="shared-pending-row">
+          <span class="sc-name">{{ f.name }}</span>
+          <button v-if="currentSharedBoard && currentSharedBoard.canAnalyze"
+                  class="btn sm primary" :disabled="!!analyzingFileId"
+                  @click="analyzeSharedFile(f)">
+            {{ analyzingFileId === f.id ? '整理中…' : '✨ AI 整理并共享' }}
+          </button>
+          <span v-else class="muted">待课程负责人整理</span>
+        </div>
       </div>
     </section>
 

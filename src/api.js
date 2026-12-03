@@ -94,6 +94,9 @@ export async function fetchBoardFileBlob(key, id) {
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || '附件获取失败')
   return res.blob()
 }
+export const fetchBoardStudy = () => req('/board/study')
+export const saveBoardFileStudy = (key, fileId, study) =>
+  req('/board/file/study', { method: 'PUT', body: { key, fileId, study } })
 
 /* 管理面板 */
 export const adminOverview = () => req('/admin/overview')

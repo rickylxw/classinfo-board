@@ -8,6 +8,7 @@
  * 与旧独立学习助手的兼容：库名、表名、localStorage 键完全一致，同一浏览器里
  * 旧助手写入的课程与做题记录原地可用；退出登录由 wipeStudyData() 清空本机。 */
 import { reactive, ref, computed, watch as vueWatch } from 'vue'
+import { fetchBoardStudy } from '../api.js'
 import { setAuthTokenProvider } from './engine/ai.js'
 import * as db from './engine/db.js'
 import { normMasteryRec, nextMastery, masteryOf as srsMasteryOf, isDue as srsIsDue, buildSession, dueLabel, levelName } from './engine/srs.js'
@@ -20,6 +21,7 @@ const RV_INTERVALS = [0, 864e5, 3 * 864e5, 7 * 864e5, 16 * 864e5, 35 * 864e5]
 /* ---------------- 响应式状态（界面消费） ---------------- */
 export const study = reactive({
   courses: [],            // [{ id, name, decks:[{id,name,slides,points,questions,...}], images:[…] }]
+  sharedBoards: [],       // 来自 /api/board/study：[{ key, courseId, courseName, canAnalyze, files:[{id,name,size,study}] }]
   activeCourseId: null,
   activeDeckId: null,
   viewMode: 'map',        // 'map' | 'bank' | 'review' | 'stats'
@@ -361,6 +363,58 @@ export function ensureStudyCourseByName(name) {
   saveCourse(c)
   scheduleCloudPush()
   return c
+}
+
+/* ---------------- 共享板已审核课件同步（直连板子课程） ---------------- */
+export async function loadSharedStudy() {
+  if (!cloudToken) { study.sharedBoards = []; return }
+  try {
+    const r = await fetchBoardStudy()
+    const boards = Array.isArray(r?.boards) ? r.boards : []
+    study.sharedBoards = boards
+    // 把板子课程与已分析共享课件同步投影进 study.courses，做到无需手动导入课程/课件
+    for (const b of boards) {
+      let c = findStudyCourseByName(b.courseName)
+      if (!c) {
+        c = { id: 'board-' + (b.courseId || b.key), name: b.courseName, boardKey: b.key, canAnalyze: !!b.canAnalyze, createdAt: new Date().toISOString(), decks: [], images: [] }
+        study.courses.push(c)
+      } else {
+        c.boardKey = b.key
+        c.canAnalyze = !!b.canAnalyze
+      }
+      // 同步已分析好的共享课件（按 sharedFileId 去重更新）
+      const sharedFiles = (b.files || []).filter(f => f.study && f.study.status === 'ready')
+      for (const f of sharedFiles) {
+        const deckId = 'sf-' + f.id
+        const existing = c.decks.find(d => d.id === deckId)
+        const baseName = String(f.name || '').replace(/\.(pptx|pdf)$/i, '')
+        const deckData = {
+          id: deckId,
+          sharedFileId: f.id,
+          boardKey: b.key,
+          shared: true,
+          name: baseName,
+          fileName: f.name,
+          slides: [],
+          tree: f.study.tree || null,
+          aiTree: f.study.tree || null,
+          points: Array.isArray(f.study.points) ? f.study.points : [],
+          questions: Array.isArray(f.study.questions) ? f.study.questions : [],
+          analyzedAt: f.study.analyzedAt || 0,
+          analyzedBy: f.study.analyzedBy || '',
+        }
+        if (existing) Object.assign(existing, deckData)
+        else c.decks.push(deckData)
+      }
+    }
+    if (!study.activeCourseId && study.courses.length) {
+      study.activeCourseId = study.courses[0].id
+      const first = study.courses[0]
+      if (first.decks.length) study.activeDeckId = first.decks[0].id
+    }
+  } catch (e) {
+    console.warn('[study] 拉取共享课件失败:', e.message)
+  }
 }
 
 /* ---------------- 学习助手视图联动 ---------------- */

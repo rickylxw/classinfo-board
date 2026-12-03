@@ -1,0 +1,87 @@
+/* analyzeBoardFile.js — 共享课件统一分析流水线（全班只分析一次，省 token）
+ *
+ * 触发时机：
+ *   1. 负责人 / 管理员审核通过共享附件投稿时自动触发（仅 .pptx / .pdf）
+ *   2. 负责人 / 管理员在学习助手中对未分析的共享课件手动点击「AI 分析并共享」
+ *
+ * 流程：下载已上架共享附件 → 解析为幻灯片/页 → 生成思维导图（有 AI 配置则走 AI 整理，
+ * 否则本地算法兜底）+ 提炼考点/题目 → PUT /api/board/file/study 广播全班。 */
+import { fetchBoardFileBlob, saveBoardFileStudy } from '../api.js'
+import { parsePptx } from './engine/pptx.js'
+import { parsePdf } from './engine/pdfdoc.js'
+import * as SummaryBuilder from './engine/summary.js'
+import * as KnowledgeExtractor from './engine/knowledge.js'
+import { chatCompletion } from './engine/ai.js'
+import { study } from './store.js'
+
+const AI_MAP_SYSTEM = [
+  '你是课程笔记助手。用户给出课件逐页大纲，请提炼为一张清晰的思维导图。',
+  '只输出一个 JSON 对象，格式：{"name":"课件主题","children":[{"name":"要点","children":[{"name":"子要点"}]}]}。',
+  '要求：层级最多 4 层；每个节点不超过 16 个字；合并同义重复内容；覆盖全部一级主题；不要输出 JSON 以外的任何文字。',
+].join('\n')
+
+export const isAnalyzableFile = name => /\.(pptx|pdf)$/i.test(String(name || ''))
+
+/** 对单个已上架共享附件执行解析 + AI 思维导图/考点/题目整理，并发布到共享板 */
+export async function analyzeAndPublishBoardFile(key, fileId, fileName, { onProgress, useAI = true } = {}) {
+  if (!isAnalyzableFile(fileName)) return null
+  const prog = msg => { if (onProgress) onProgress(msg) }
+
+  prog(`正在下载「${fileName}」…`)
+  const blob = await fetchBoardFileBlob(key, fileId)
+  const buf = await blob.arrayBuffer()
+  const baseName = String(fileName).replace(/\.(pptx|pdf)$/i, '')
+
+  prog(`正在解析「${fileName}」…`)
+  const slides = /\.pdf$/i.test(fileName) ? await parsePdf(buf) : await parsePptx(buf)
+  if (!slides || !slides.length) throw new Error('未能从文件中提取到文字内容')
+
+  // 本地兜底：思维导图 + 考点 + 题目
+  let tree = SummaryBuilder.buildTree(baseName, slides, { condense: true, includeNotes: false })
+  let points = KnowledgeExtractor.extractLocal(slides)
+  let questions = KnowledgeExtractor.linkQuestions(KnowledgeExtractor.extractQuestions(slides), points)
+
+  const aiCfg = study.settings.ai || {}
+  const aiReady = useAI && !!(aiCfg.baseUrl && aiCfg.apiKey && aiCfg.model)
+  if (aiReady) {
+    // 1. AI 整理思维导图
+    try {
+      prog(`AI 正在构建「${baseName}」思维导图…`)
+      const outline = SummaryBuilder.outlineText(baseName, slides, false).slice(0, 14000)
+      const raw = await chatCompletion(aiCfg, [
+        { role: 'system', content: AI_MAP_SYSTEM },
+        { role: 'user', content: outline },
+      ])
+      const m = String(raw || '').match(/\{[\s\S]*\}/)
+      if (m) {
+        const parsed = JSON.parse(m[0])
+        const normalized = SummaryBuilder.normalizeAITree(parsed, baseName)
+        if (normalized && normalized.children && normalized.children.length) tree = normalized
+      }
+    } catch (e) {
+      console.warn('[study] AI 思维导图降级为本地树:', e.message)
+    }
+    // 2. AI 提炼考点 + 题目
+    try {
+      prog(`AI 正在提炼「${baseName}」考点与题目…`)
+      const res = await KnowledgeExtractor.aiExtractAll(aiCfg, baseName, slides)
+      if (res && Array.isArray(res.points) && res.points.length) points = res.points
+      if (res && Array.isArray(res.questions) && res.questions.length) questions = res.questions
+    } catch (e) {
+      console.warn('[study] AI 考点提取降级为本地:', e.message)
+    }
+  }
+
+  const payload = {
+    status: 'ready',
+    analyzedAt: Date.now(),
+    tree,
+    points,
+    questions,
+    slideCount: slides.length,
+    err: '',
+  }
+  prog(`正在发布「${baseName}」分析结果给全班…`)
+  await saveBoardFileStudy(key, fileId, payload)
+  return payload
+}
