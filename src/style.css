@@ -327,9 +327,17 @@ button.stat:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); b
 .group-grid a { color: var(--accent); }
 .group-grid a:hover { text-decoration: underline; }
 .group-empty { color: var(--muted); font-size: 13px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-/* 文件卡分类小节标题 */
-.file-cat-head { font-size: 12px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
+/* 文件卡分类小节标题（可点击折叠） */
+.file-cat-head {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  border: none; background: transparent; cursor: pointer; text-align: left;
+  font-size: 12px; font-weight: 600; color: var(--muted);
+  padding: 6px 2px; margin: 12px 0 6px; border-radius: 6px;
+  transition: color .12s, background .12s;
+}
 .file-cat-head:first-child { margin-top: 0; }
+.file-cat-head:hover { color: var(--accent); background: var(--bg-soft); }
+.file-cat-head .muted { font-weight: 400; }
 /* 多群列表：每个群一张横向小卡 */
 .group-item {
   display: flex; gap: 8px; align-items: flex-start;
@@ -772,3 +780,12 @@ button.stat { color: var(--text); }
 }
 .app-footer a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
 .app-footer a:hover { color: var(--text); }
+
+/* ---------- 离线模式黄条（桌面端 app:// 断网时显示本机缓存数据） ---------- */
+.offline-bar {
+  position: sticky; top: 57px; z-index: 25;
+  padding: 6px 16px; text-align: center;
+  font-size: 12px; color: var(--warn);
+  background: var(--warn-weak);
+  border-bottom: 1px solid var(--line);
+}

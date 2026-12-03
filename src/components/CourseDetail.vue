@@ -111,6 +111,30 @@ const fileCats = computed(() => FILE_CATEGORIES.map(c => ({
   mine: files.value.filter(f => (FILE_CATEGORIES.some(x => x.id === f.category) ? f.category : 'other') === c.id),
   shared: sharedFiles.value.filter(f => guessFileCategory(f.name) === c.id)
 })))
+
+/* 附件过多时折叠分组：总数 > 8 默认收起（组头点击展开单个），搜索时强制展开，全局一键展开/收起 */
+const FILE_COLLAPSE_AT = 8
+const fileCatOpen = ref({})            // 单组显式覆盖 { catId: true|false }
+const filesMode = ref(null)            // null=按数量自动 | 'open' | 'collapsed'
+const filesTotal = computed(() => fileCats.value.reduce((n, c) => n + c.mine.length + c.shared.length, 0))
+const filesAutoCollapse = computed(() => filesTotal.value > FILE_COLLAPSE_AT)
+const filesSearching = computed(() => store.view.q.trim().length > 0)
+const filesAllCollapsed = computed(() => filesMode.value === 'collapsed' || (filesMode.value === null && filesAutoCollapse.value))
+const filesShowToggle = computed(() => filesTotal.value > FILE_COLLAPSE_AT)
+function catExpanded(c) {
+  if (filesSearching.value) return true
+  const v = fileCatOpen.value[c.id]
+  if (v !== undefined) return v
+  if (filesMode.value === 'open') return true
+  if (filesMode.value === 'collapsed') return false
+  return !filesAutoCollapse.value
+}
+function toggleCat(c) { fileCatOpen.value[c.id] = !catExpanded(c) }
+function toggleFilesAll() {
+  const anyOpen = fileCats.value.some(c => catExpanded(c))
+  filesMode.value = anyOpen ? 'collapsed' : 'open'
+  fileCatOpen.value = {}
+}
 function cycleFileCategory(f) {
   const ids = FILE_CATEGORIES.map(c => c.id)
   const cur = ids.includes(f.category) ? f.category : 'other'
@@ -687,15 +711,20 @@ function fileSub(f) {
         <!-- 文件 -->
         <section class="card">
           <div class="card-head">
-            <h3>📁 文件</h3>
+            <h3>📁 文件 <span class="muted" v-if="filesTotal">（{{ filesTotal }}）</span></h3>
             <div class="ops">
+              <button v-if="filesShowToggle" class="btn sm" @click="toggleFilesAll">{{ filesAllCollapsed ? '⬇ 展开全部' : '⬆ 收起全部' }}</button>
               <button class="btn sm" @click="emit('new-link')">🔗 添加链接</button>
               <button class="btn sm primary" @click="pickFiles">⬆️ 上传文件</button>
             </div>
           </div>
           <template v-for="c in fileCats" :key="c.id">
             <template v-if="c.mine.length || c.shared.length">
-              <div class="file-cat-head">🏷️ {{ c.label }} <span class="muted">（{{ c.mine.length + c.shared.length }}）</span></div>
+              <button class="file-cat-head" @click="toggleCat(c)">
+                {{ catExpanded(c) ? '▾' : '▸' }} 🏷️ {{ c.label }}
+                <span class="muted">（{{ c.mine.length + c.shared.length }}）</span>
+              </button>
+              <template v-if="catExpanded(c)">
               <div v-for="f in c.mine" :key="f.id" class="file-item">
                 <span class="ficon">{{ fileIcon(f.name, f.kind) }}</span>
                 <div class="f-main">
@@ -737,6 +766,7 @@ function fileSub(f) {
                     class="icon-btn" title="从共享板删除" @click="boardRemoveFile(courseKey, f.id)">🗑️</button>
                 </div>
               </div>
+              </template>
             </template>
           </template>
           <div v-if="!files.length && !sharedFiles.length" class="empty"><span class="big">📂</span>暂无文件，可上传或添加链接</div>
