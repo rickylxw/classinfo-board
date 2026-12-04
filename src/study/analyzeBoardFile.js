@@ -55,6 +55,7 @@ export async function analyzeAndPublishBoardFile(key, fileId, fileName, { onProg
 
   const aiCfg = study.settings.ai || {}
   const aiReady = useAI && !!(aiCfg.baseUrl && aiCfg.apiKey && aiCfg.model)
+  if (!aiReady) prog('未配置 AI——使用本地规则整理（设置中填好接口与 Key 可启用 AI 整理）')
   if (aiReady) {
     // chatCompletion(url, apiKey, body)——url = baseUrl + /chat/completions，body 含 model/messages
     const url = String(aiCfg.baseUrl).replace(/\/+$/, '') + '/chat/completions'
@@ -91,6 +92,8 @@ export async function analyzeAndPublishBoardFile(key, fileId, fileName, { onProg
   const payload = {
     status: 'ready',
     analyzedAt: Date.now(),
+    engine: aiReady ? 'ai' : 'local',
+    aiModel: aiReady ? String(aiCfg.model || '') : '',
     tree,
     points,
     questions,

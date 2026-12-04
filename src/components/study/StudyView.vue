@@ -997,16 +997,20 @@ const unanalyzedSharedFiles = computed(() => {
   return (b.files || []).filter(f => isAnalyzableFile(f.name) && !(f.study && f.study.status === 'ready'))
 })
 const analyzingFileId = ref('')
+const aiConfigured = computed(() =>
+  !!(study.settings.ai && study.settings.ai.baseUrl && study.settings.ai.apiKey && study.settings.ai.model))
 async function analyzeSharedFile(file) {
   const b = currentSharedBoard.value
   if (!b || !file || analyzingFileId.value) return
   analyzingFileId.value = file.id
   try {
-    await analyzeAndPublishBoardFile(b.key, file.id, file.name, {
+    const res = await analyzeAndPublishBoardFile(b.key, file.id, file.name, {
       onProgress: msg => { loadingText.value = msg },
     })
     await loadSharedStudy()
-    showToast(`「${file.name}」导图与考点已整理并共享给全班`)
+    showToast(res && res.engine === 'ai'
+      ? `「${file.name}」AI（${res.aiModel}）整理完成，已共享给全班`
+      : `「${file.name}」已用本地规则整理（未配置 AI——⚙ AI 设置填写后重新整理可获 AI 导图）`)
   } catch (e) {
     showToast('分析失败：' + e.message, 'error')
   } finally {
@@ -1083,6 +1087,10 @@ onBeforeUnmount(() => {
           <span>📎 已审核通过的共享课件（待整理：{{ unanalyzedSharedFiles.length }}）</span>
           <span class="muted">全班共享一份 AI 导图与考点，避免重复耗 token</span>
         </div>
+        <div v-if="currentSharedBoard && currentSharedBoard.canAnalyze && !aiConfigured" class="shared-pending-row">
+          <span class="muted">⚠ 未配置 AI——点「整理」会用本地规则算法（导图机械、无语义合并）。填好接口与 Key 后重新整理即为 AI 版。</span>
+          <button class="btn sm" @click="openAI">⚙ AI 设置</button>
+        </div>
         <div v-for="f in unanalyzedSharedFiles" :key="f.id" class="shared-pending-row">
           <span class="sc-name">{{ f.name }}</span>
           <button v-if="currentSharedBoard && currentSharedBoard.canAnalyze"
@@ -1099,7 +1107,11 @@ onBeforeUnmount(() => {
     <template v-if="viewMode === 'map'">
       <section class="card">
         <div class="card-head">
-          <h3>🧠 {{ deckTitle || (activeCourse ? activeCourse.name : '思维导图') }}</h3>
+          <h3>🧠 {{ deckTitle || (activeCourse ? activeCourse.name : '思维导图') }}
+            <span v-if="activeDeck && activeDeck.shared" class="muted" style="font-weight:400;font-size:12px">
+              · {{ activeDeck.engine === 'ai' ? `AI 整理（${activeDeck.aiModel}）` : '本地规则整理' }}
+            </span>
+          </h3>
           <div class="ops">
             <button class="btn sm" @click="pickFile">📂 打开 PPT / PDF</button>
             <input ref="fileInput" type="file" accept=".pptx,.pdf" multiple hidden @change="onFile">

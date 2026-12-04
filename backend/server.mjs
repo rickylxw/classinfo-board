@@ -597,6 +597,8 @@ http.createServer(async (req, res) => {
         status: String(body.study.status || 'ready').slice(0, 16),
         analyzedAt: Number(body.study.analyzedAt) || Date.now(),
         analyzedBy: as.admin ? '管理员' : maskXh(as.xh),
+        engine: String(body.study.engine || 'local').slice(0, 8),
+        aiModel: String(body.study.aiModel || '').slice(0, 60),
         tree: body.study.tree || null,
         points: Array.isArray(body.study.points) ? body.study.points.slice(0, 300) : [],
         questions: Array.isArray(body.study.questions) ? body.study.questions.slice(0, 300) : [],

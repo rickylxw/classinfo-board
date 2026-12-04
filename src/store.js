@@ -340,7 +340,9 @@ function triggerAutoStudyAnalysis(key, fileId, fileName) {
     analyzeAndPublishBoardFile(key, fileId, fileName, {
       onProgress: msg => toast(msg),
     }).then(res => {
-      if (res) toast(`「${fileName}」导图与考点已整理并共享给全班`)
+      if (res) toast(res.engine === 'ai'
+        ? `「${fileName}」AI（${res.aiModel}）整理完成，已共享给全班`
+        : `「${fileName}」已用本地规则整理（学习助手 ⚙ AI 设置填写后重新整理可获 AI 导图）`)
     }).catch(e => {
       console.warn('[study] 自动分析失败:', e.message)
       toast(`「${fileName}」自动整理失败，可在学习助手中重试`, 'error')

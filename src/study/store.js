@@ -431,6 +431,8 @@ export async function loadSharedStudy() {
           questions: Array.isArray(f.study.questions) ? f.study.questions : [],
           analyzedAt: f.study.analyzedAt || 0,
           analyzedBy: f.study.analyzedBy || '',
+          engine: f.study.engine || 'local',
+          aiModel: f.study.aiModel || '',
         }
         if (existing) Object.assign(existing, deckData)
         else c.decks.push(deckData)
