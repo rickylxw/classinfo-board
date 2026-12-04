@@ -1070,7 +1070,7 @@ onBeforeUnmount(() => {
         <input v-model="newCourseName" placeholder="课程名称，回车确认"
                @keydown.enter="confirmAddCourse" @keydown.esc="addingCourse = false">
       </div>
-      <div v-if="!study.courses.length" class="empty">还没有学习课程<br>导入课件或手动创建</div>
+      <div v-if="!study.courses.length" class="empty"><span class="big">📚</span>还没有学习课程<br>导入课件（.pptx / .pdf）自动生成思维导图、考点与题目，或手动创建</div>
       <div v-for="c in study.courses" :key="c.id" class="study-course-row">
         <div class="sc-main" :class="{ active: c.id === activeCourseId }" @click="openBankById(c.id)">
           <span class="sc-name">{{ c.name }}</span>
@@ -1147,6 +1147,10 @@ onBeforeUnmount(() => {
           @rename="onRenameNode"
           @drop="onDrop"
           @drag-active="v => dragActive = v" />
+        <div v-if="!slides.length" class="mm-empty-hint">
+          💡 导入课件（.pptx / .pdf）后，这里会自动生成思维导图、考点与题目。<br>
+          拖入文件到页面任意位置，或点上方「📂 打开 PPT / PDF」。
+        </div>
         <div class="statusbar">
           <span>{{ slides.length ? `共 ${slides.length} 页 · 打开 ${activeDeckId ? '1' : '0'} 个作业` : (activeCourse ? '当前课程：' + activeCourse.name : '') }}</span>
           <span class="muted" style="font-size:12px;">拖拽平移 · 滚轮缩放 · 双击节点改文字</span>
