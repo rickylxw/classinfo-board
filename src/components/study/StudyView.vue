@@ -141,7 +141,8 @@ const slides = computed(() => activeDeck.value?.slides || [])
 const tree = computed(() => {
   const deck = activeDeck.value
   if (!deck) return null
-  if (deck.treeCustom && deck.tree) return deck.tree
+  // 自定义树（AI 重提炼）与共享课件的板载树（服务器 AI 整理结果）直接使用
+  if ((deck.treeCustom || deck.shared) && deck.tree) return deck.tree
   return SummaryBuilder.buildTree(deck.slides || [], deck.deckTitle || deck.name, {
     condense: study.settings.condense, includeNotes: study.settings.includeNotes, fallbackName: deck.name,
   })
