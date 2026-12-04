@@ -45,35 +45,42 @@ export async function analyzeAndPublishBoardFile(key, fileId, fileName, { onProg
   if (!textLen) throw new Error('该文件没有文字层（扫描版/图片型），暂无法自动提取')
 
   // 本地兜底：思维导图 + 考点 + 题目（标题优先用解析器识别的文档标题）
+  // 签名与引擎严格一致：buildTree(slides, deckTitle, opts) / linkQuestions(questions, points)
   const deckTitle = result.title || baseName
-  let tree = SummaryBuilder.buildTree(deckTitle, slides, { condense: true, includeNotes: false })
+  let tree = SummaryBuilder.buildTree(slides, deckTitle, {
+    condense: true, includeNotes: false, fallbackName: baseName,
+  })
   let points = KnowledgeExtractor.extractLocal(slides)
   let questions = KnowledgeExtractor.linkQuestions(KnowledgeExtractor.extractQuestions(slides), points)
 
   const aiCfg = study.settings.ai || {}
   const aiReady = useAI && !!(aiCfg.baseUrl && aiCfg.apiKey && aiCfg.model)
   if (aiReady) {
+    // chatCompletion(url, apiKey, body)——url = baseUrl + /chat/completions，body 含 model/messages
+    const url = String(aiCfg.baseUrl).replace(/\/+$/, '') + '/chat/completions'
     // 1. AI 整理思维导图
     try {
       prog(`AI 正在构建「${deckTitle}」思维导图…`)
-      const outline = SummaryBuilder.outlineText(deckTitle, slides, false).slice(0, 14000)
-      const raw = await chatCompletion(aiCfg, [
-        { role: 'system', content: AI_MAP_SYSTEM },
-        { role: 'user', content: outline },
-      ])
-      const m = String(raw || '').match(/\{[\s\S]*\}/)
-      if (m) {
-        const parsed = JSON.parse(m[0])
-        const normalized = SummaryBuilder.normalizeAITree(parsed, baseName)
+      const content = await chatCompletion(url, aiCfg.apiKey, {
+        model: aiCfg.model,
+        temperature: 0.3,
+        messages: [
+          { role: 'system', content: AI_MAP_SYSTEM },
+          { role: 'user', content: `课件标题：${deckTitle}\n\n${SummaryBuilder.outlineText(slides)}` },
+        ],
+      })
+      const jsonStr = (String(content || '').match(/\{[\s\S]*\}/) || [])[0]
+      if (jsonStr) {
+        const normalized = SummaryBuilder.normalizeAITree(JSON.parse(jsonStr))
         if (normalized && normalized.children && normalized.children.length) tree = normalized
       }
     } catch (e) {
       console.warn('[study] AI 思维导图降级为本地树:', e.message)
     }
-    // 2. AI 提炼考点 + 题目
+    // 2. AI 提炼考点 + 题目：aiExtractAll(slides, deckTitle, cfg)
     try {
-      prog(`AI 正在提炼「${baseName}」考点与题目…`)
-      const res = await KnowledgeExtractor.aiExtractAll(aiCfg, baseName, slides)
+      prog(`AI 正在提炼「${deckTitle}」考点与题目…`)
+      const res = await KnowledgeExtractor.aiExtractAll(slides, deckTitle, aiCfg)
       if (res && Array.isArray(res.points) && res.points.length) points = res.points
       if (res && Array.isArray(res.questions) && res.questions.length) questions = res.questions
     } catch (e) {
