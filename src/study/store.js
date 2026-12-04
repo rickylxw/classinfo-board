@@ -138,13 +138,38 @@ export function loadMasteryLocal() {
 }
 loadMasteryLocal()
 
+/* ---------------- 投影隔离：板子课程投影 / 共享课件 deck 只在内存存活 ----------------
+ * 投影数据（board-* 课程、shared deck）由 loadSharedStudy 从 /api/board/study 实时生成：
+ * 不入 IndexedDB、不上云。否则切回标签页时 visibilitychange → onCloudDataEvent 用
+ * clh-data 云端快照整包替换 study.courses，投影就会整体消失。 */
+const isProjectedCourse = c => /^board-/.test(String(c && c.id) || '')
+function stripProjections(courses) {
+  return (Array.isArray(courses) ? courses : [])
+    .filter(c => c && typeof c === 'object' && !isProjectedCourse(c))
+    .map(c => {
+      const copy = JSON.parse(JSON.stringify(c))
+      copy.decks = (copy.decks || []).filter(d => !d.shared)
+      return copy
+    })
+}
+
 /* AI 引擎的令牌来源：跟随板子登录态 */
 let authToken = ''
 export function setStudyAuthToken(t) { authToken = t || ''; setAuthTokenProvider(() => authToken) }
 
 /* ---------------- 课程读写 ---------------- */
 export async function loadStudyCourses() {
-  study.courses = (await db.all()) || []
+  const raw = (await db.all()) || []
+  // 清理历史遗留的投影课 / 共享 deck（早期版本曾误入库，现改由服务器实时投影）
+  const staleIds = []
+  for (const c of raw) if (isProjectedCourse(c)) staleIds.push(c.id)
+  const list = raw.filter(c => !isProjectedCourse(c))
+  for (const id of staleIds) await db.remove(id)
+  for (const c of list) {
+    const decks = (c.decks || []).filter(d => !d.shared)
+    if (decks.length !== (c.decks || []).length) { c.decks = decks; await db.put(JSON.parse(JSON.stringify(c))) }
+  }
+  study.courses = list
   for (const c of study.courses) {
     c.decks = Array.isArray(c.decks) ? c.decks : []
     c.images = Array.isArray(c.images) ? c.images : []
@@ -259,7 +284,7 @@ export async function cloudPushNow(notify = true) {
       method: 'PUT',
       body: JSON.stringify({
         updatedAt: Date.now(),
-        courses: JSON.parse(JSON.stringify(study.courses)),
+        courses: stripProjections(study.courses),
         attempts: Object.values(study.attempts).map(a => JSON.parse(JSON.stringify(a))),
         mastery: JSON.parse(JSON.stringify(study.mastery)),
       }),
@@ -284,7 +309,8 @@ export async function cloudPullNow() {
     }
     applyingRemote = true
     try {
-      study.courses = JSON.parse(JSON.stringify(r.courses))
+      // 只取个人课程（投影课不入云，云端遗留的投影一并剥离），随后重新投影板子课程
+      study.courses = stripProjections(r.courses)
       for (const c of study.courses) await db.put(JSON.parse(JSON.stringify(c)))
       study.attempts = {}
       if (Array.isArray(r.attempts)) {
@@ -302,6 +328,7 @@ export async function cloudPullNow() {
     }
     study.lastSyncAt = Date.now()
     localStorage.setItem(LAST_SYNC_KEY, String(study.lastSyncAt))
+    await loadSharedStudy()
     return true
   } finally {
     study.syncing = false
@@ -309,7 +336,9 @@ export async function cloudPullNow() {
   }
 }
 
-/* 云端到达（SSE data 事件）时由 App 层调用：拉取云端并合并学习数据 */
+/* 云端到达（SSE data 事件）时由 App 层调用：拉取云端并合并学习数据。
+ * 切回标签页时 visibilitychange 也会触发这里——替换后必须重新投影板子课程，
+ * 否则学习助手里直连共享板的内容会整体消失。 */
 export async function onCloudDataEvent() {
   if (pullInFlight || applyingRemote || !cloudToken) return
   try {
@@ -317,8 +346,8 @@ export async function onCloudDataEvent() {
     if (!r || !Array.isArray(r.courses)) return
     applyingRemote = true
     try {
-      // 服务器权威：课程整包以云端为准（本机未上云的改动理论上不存在——ops 即时上云）
-      study.courses = JSON.parse(JSON.stringify(r.courses))
+      // 服务器权威：个人课程整包以云端为准（投影课不入云，云端遗留投影一并剥离）
+      study.courses = stripProjections(r.courses)
       for (const c of study.courses) await db.put(JSON.parse(JSON.stringify(c)))
       if (r.attempts) {
         study.attempts = {}
@@ -331,6 +360,7 @@ export async function onCloudDataEvent() {
     } finally {
       applyingRemote = false
     }
+    await loadSharedStudy()
   } catch (e) { /* 静默，下次广播再试 */ }
 }
 
@@ -376,12 +406,11 @@ export async function loadSharedStudy() {
     for (const b of boards) {
       let c = findStudyCourseByName(b.courseName)
       if (!c) {
+        // 无同名个人课程才建投影课（board- 前缀，仅内存存活）
         c = { id: 'board-' + (b.courseId || b.key), name: b.courseName, boardKey: b.key, canAnalyze: !!b.canAnalyze, createdAt: new Date().toISOString(), decks: [], images: [] }
         study.courses.push(c)
-      } else {
-        c.boardKey = b.key
-        c.canAnalyze = !!b.canAnalyze
       }
+      // 有同名个人课程则只把共享 deck 挂进去，课程本身保持个人属性
       // 同步已分析好的共享课件（按 sharedFileId 去重更新）
       const sharedFiles = (b.files || []).filter(f => f.study && f.study.status === 'ready')
       for (const f of sharedFiles) {
