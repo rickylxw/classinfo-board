@@ -27,6 +27,11 @@ export const store = reactive({
   view: { type: 'overview', id: null, q: '' }   // 当前视图 + 搜索词
 })
 
+/* 深链 ?cram=题型:种子 → 启动直达学习助手的随机练习（ StudyView 挂载时消费参数） */
+if (/[?&]cram=/.test(location.search || '')) {
+  store.view = { type: 'clh', id: null, q: '' }
+}
+
 // 个人待办的虚拟课程 id（不属于任何课程）
 export const PERSONAL_ID = 'personal'
 export const PERSONAL_COURSE = { name: '个人待办', color: '#64748b' }
@@ -333,29 +338,13 @@ export async function boardRemoveAssignment(key, id) {
   fetchSyncs()
   toast('共享作业已删除')
 }
-/* 已上架共享课件（.pptx/.pdf）自动 AI 整理并构建思维导图，全班共享（省 token） */
-function triggerAutoStudyAnalysis(key, fileId, fileName) {
-  if (!fileId || !/\.(pptx|pdf)$/i.test(String(fileName || ''))) return
-  import('./study/analyzeBoardFile.js').then(({ analyzeAndPublishBoardFile }) =>
-    analyzeAndPublishBoardFile(key, fileId, fileName, {
-      onProgress: msg => toast(msg),
-    }).then(res => {
-      if (res) toast(res.engine === 'ai'
-        ? `「${fileName}」AI（${res.aiModel}）整理完成，已共享给全班`
-        : `「${fileName}」已用本地规则整理（学习助手 ⚙ AI 设置填写后重新整理可获 AI 导图）`)
-    }).catch(e => {
-      console.warn('[study] 自动分析失败:', e.message)
-      toast(`「${fileName}」自动整理失败，可在学习助手中重试`, 'error')
-    })
-  ).catch(() => {})
-}
-
+/* 共享课件的自动 AI 分析已停用：学习内容由代码库静态维护（src/study/content/），
+ * 上架/审核只负责文件分发，不再触发任何导图生成。 */
 export async function boardAddFile(key, file) {
   const r = await api.boardUploadFile(key, file.name, file)
   await loadBoard(key)
   fetchSyncs()
   toast('附件已上传并同步')
-  if (r?.id) triggerAutoStudyAnalysis(key, r.id, file.name)
 }
 export async function boardRemoveFile(key, id) {
   if (!confirm('删除这个共享附件？所有同学都会同步删除。')) return
@@ -452,7 +441,6 @@ export async function publishExistingFile(key, f) {
   await loadBoard(key)
   fetchSyncs()
   toast('附件已发布并同步')
-  if (r?.id) triggerAutoStudyAnalysis(key, r.id, f.name)
 }
 export async function loadMySubmissions(key) {
   try {
@@ -466,9 +454,6 @@ export async function reviewBoardSubmission(key, type, id, approve, patch = {}) 
   await loadBoard(key)
   fetchSyncs()
   toast(approve ? '已通过并上架同步' : '已驳回该投稿')
-  if (type === 'file' && approve && r?.approvedFile) {
-    triggerAutoStudyAnalysis(r.approvedFile.key, r.approvedFile.id, r.approvedFile.name)
-  }
 }
 
 // 应用启动时恢复会话（App.vue onMounted 调用）

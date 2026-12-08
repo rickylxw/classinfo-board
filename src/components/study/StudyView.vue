@@ -1,8 +1,9 @@
 <script setup>
 /* StudyView.vue — 学习助手（原 CLH）原生视图
- * 视图：导图（课件 → 思维导图 + 考点/题目抽屉）/ 题目本 / 复习（间隔重复）/ 弱点画像
- * 数据：IndexedDB 本地优先 + clh-data 云同步（按学号隔离）；AI 走 /api/ai-proxy 中转
- * 与旧内嵌版差异：板子设计体系原生界面（深浅色自适应）、AI/云同步登录态直连会话 */
+ * 视图：导图（课件 → 思维导图 + 考点/题目抽屉）/ 题目本 / 复习（间隔重复）/ 弱点画像 / 随机练习
+ * 数据：IndexedDB 本地优先 + clh-data 云同步（按学号隔离）
+ * 内容来源：本地课件走本地规则提取；共享课程优先用代码库静态内容（src/study/content/），
+ * AI 自动/手动分析已全部下线 */
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { store, toast } from '../../store.js'
 import { session } from '../../api.js'
@@ -11,38 +12,25 @@ import * as db from '../../study/engine/db.js'
 import {
   study, activeCourse, activeDeck,
   loadStudyCourses, loadSharedStudy, loadAttempts, saveCourse, saveActive,
-  openDeck, openBank, goMap, openReview, openStats,
+  openDeck, openBank, goMap, openReview, openStats, openQuiz,
   removeStudyCourse, setCloudToken, setStudyAuthToken,
   cloudPushNow, cloudPullNow, scheduleCloudPush, onCloudDataEvent,
   loadMasteryLocal, reviewCards, reviewSession, markCard,
   presetCourseName, findStudyCourseByName, ensureStudyCourseByName,
 } from '../../study/store.js'
-import { analyzeAndPublishBoardFile, isAnalyzableFile } from '../../study/analyzeBoardFile.js'
 import { parsePptx } from '../../study/engine/pptx.js'
 import { parsePdf } from '../../study/engine/pdfdoc.js'
 import * as SummaryBuilder from '../../study/engine/summary.js'
 import * as KnowledgeExtractor from '../../study/engine/knowledge.js'
 import { renderMd } from '../../study/engine/markdown.js'
-import { visionExtract, ocrImage, ocrToQuestion } from '../../study/engine/ocr.js'
-import { chatCompletion } from '../../study/engine/ai.js'
+import { ocrImage, ocrToQuestion } from '../../study/engine/ocr.js'
 import { buildItems, matchCourse, boardKeyOf, buildBoardSubmitMarkdown } from '../../study/engine/boardItems.js'
 import MindMap from './MindMap.vue'
+import CramView from './cram/CramView.vue'
+import { cramWrongCount } from '../../study/cram/store.js'
 
 const Q_TYPE_LIST = ['选择', '填空', '判断', '计算', '简答', '思考', '例题', '习题', '其他']
 const WRONG_TAGS = ['概念不清', '公式记错', '末端操作', '约定未锁']
-const AI_PRESETS = {
-  zhipu:       { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
-  zhipuCoding: { baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', model: 'glm-5.3-flash' },
-  deepseek:    { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  moonshot:    { baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
-  qwen:        { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-  ollama:      { baseUrl: 'http://192.168.3.5:11434/v1', model: '' },
-}
-const AI_SYSTEM = [
-  '你是课程笔记助手。用户给出 PPT 课件逐页大纲，请提炼为一张思维导图。',
-  '只输出一个 JSON 对象，格式：{"name":"课件主题","children":[{"name":"要点","children":[{"name":"子要点"}]}]}。',
-  '要求：层级最多 4 层；每个节点不超过 16 个字；合并同义重复内容；覆盖全部一级主题；不要输出 JSON 以外的任何文字。',
-].join('\n')
 
 /* ---------- 学习课程联动：课程页 / 侧栏 preset ---------- */
 watch(presetCourseName, async name => {
@@ -64,13 +52,11 @@ const loadingText = ref('')
 const exportMenu = ref(false)
 const dragActive = ref(false)
 const showKP = ref(false)
-const showAI = ref(false)
 const showCloud = ref(false)
 const showBoardPush = ref(false)
 const showBoardFiles = ref(false)
 const showBoardSubmit = ref(false)
 const previewImage = ref(null)
-const aiForm = reactive({ baseUrl: '', apiKey: '', model: '', visionModel: '', boardXh: '', boardPassword: '', boardWebOrigin: '' })
 
 function showToast(msg, type = 'success') { toast(msg, type === 'error' ? 'error' : '') }
 
@@ -194,56 +180,7 @@ function bankCount(c) {
   return c.decks.reduce((s, d) => s + (d.questions || []).length, 0) + (c.images || []).length
 }
 
-/* ---------- 导图：解析 / AI / 折叠 ---------- */
-const aiLoading = ref(false)
-const aiButtonTitle = computed(() =>
-  study.settings.ai.baseUrl && study.settings.ai.apiKey ? '用 AI 重新提炼导图' : '先在设置中配置 AI 接口（可选）')
-function applyPreset(name) {
-  const p = AI_PRESETS[name]
-  if (!p) return
-  aiForm.baseUrl = p.baseUrl
-  if (p.model) aiForm.model = p.model
-  showToast('已填入 ' + name + ' 接口地址与默认模型，请补全 API Key')
-}
-function openAI() {
-  Object.assign(aiForm, study.settings.ai)
-  showAI.value = true
-}
-function saveAI() {
-  study.settings.ai = { baseUrl: aiForm.baseUrl, apiKey: aiForm.apiKey, model: aiForm.model, visionModel: aiForm.visionModel }
-  showAI.value = false
-  showToast('设置已保存')
-}
-async function aiSummarize() {
-  if (!study.settings.ai.baseUrl || !study.settings.ai.apiKey) {
-    openAI()
-    showToast('使用 AI 总结前，请先填写接口配置', 'error')
-    return
-  }
-  aiLoading.value = true
-  try {
-    const content = await chatCompletion(study.settings.ai.baseUrl.replace(/\/+$/, '') + '/chat/completions', study.settings.ai.apiKey, {
-      model: study.settings.ai.model || 'gpt-4o-mini',
-      temperature: 0.3,
-      messages: [
-        { role: 'system', content: AI_SYSTEM },
-        { role: 'user', content: `课件标题：${deckTitle.value}\n\n${SummaryBuilder.outlineText(slides.value)}` },
-      ],
-    })
-    const jsonStr = (content.match(/\{[\s\S]*\}/) || [])[0]
-    if (!jsonStr) throw new Error('回复中没有 JSON')
-    const deck = activeDeck.value
-    deck.tree = SummaryBuilder.normalizeAITree(JSON.parse(jsonStr))
-    deck.treeCustom = true
-    saveCourse(activeCourse.value)
-    mm.value && mm.value.fitView()
-    showToast('AI 总结完成')
-  } catch (err) {
-    showToast('AI 总结失败：' + err.message + '（已保留当前导图）', 'error')
-  } finally {
-    aiLoading.value = false
-  }
-}
+/* ---------- 导图：解析 / 折叠 ---------- */
 
 /* ---------- 画布交互 / 拖放导入 ---------- */
 const mm = ref(null)
@@ -369,9 +306,17 @@ async function parseOne(course, file, label = '') {
 /* ---------- 考点 / 题目抽屉 ---------- */
 const kpTab = ref('points')
 const kpFilter = ref(0)
-const kpAILoading = ref(false)
 const kpList = computed(() => activeDeck.value?.points || [])
 const qList = computed(() => activeDeck.value?.questions || [])
+/* 导图节点星标：节点名与当前课件考点文本互相包含即视为考点（修复原 nameMatchesKp 未定义的问题） */
+function nameMatchesKp(name) {
+  const s = String(name || '').trim().toLowerCase().replace(/\s+/g, '')
+  if (!s) return false
+  return kpList.value.some(p => {
+    const t = String(p.text || '').trim().toLowerCase().replace(/\s+/g, '')
+    return !!t && (t.includes(s) || s.includes(t))
+  })
+}
 const kpStats = computed(() => {
   const s = { 1: 0, 2: 0, 3: 0 }
   for (const p of kpList.value) s[p.stars] = (s[p.stars] || 0) + 1
@@ -385,30 +330,7 @@ function extractLocal() {
   deck.questions = KnowledgeExtractor.linkQuestions(
     KnowledgeExtractor.extractQuestions(deck.slides), deck.points)
   deck.kpSource = 'local'
-  deck.kpAI = true
   saveCourse(activeCourse.value)
-}
-async function extractAI() {
-  if (!study.settings.ai.baseUrl || !study.settings.ai.apiKey) {
-    openAI()
-    showToast('AI 提取前请先配置接口', 'error')
-    return
-  }
-  kpAILoading.value = true
-  try {
-    const { points, questions } = await KnowledgeExtractor.aiExtractAll(slides.value, deckTitle.value, study.settings.ai)
-    const deck = activeDeck.value
-    deck.points = points
-    deck.questions = questions
-    deck.kpSource = 'ai'
-    deck.kpAI = true
-    saveCourse(activeCourse.value)
-    showToast(`AI 提取到 ${points.length} 个考点、${questions.length} 道题`)
-  } catch (err) {
-    showToast('AI 提取失败：' + err.message + '（已保留当前结果）', 'error')
-  } finally {
-    kpAILoading.value = false
-  }
 }
 function focusSlide(no) { mm.value && mm.value.focusSlide(no) }
 function rebuildTree() {
@@ -491,23 +413,13 @@ async function processImage(item) {
   item.status = 'processing'
   item.progressMsg = ''
   try {
-    if (study.settings.ai.baseUrl && study.settings.ai.apiKey) {
-      item.progressMsg = 'AI 识别中'
-      const r = await visionExtract(item.imageData, study.settings.ai, coursePointNames.value)
-      item.md = r.md; item.type = Q_TYPE_LIST.includes(r.type) ? r.type : '其他'
-      item.solution = r.solution
-      const names = coursePointNames.value
-      item.points = r.points.filter(pt => names.some(n => n === pt || n.includes(pt) || pt.includes(n)))
-      item.points.push(...r.points.filter(pt => !item.points.includes(pt)).slice(0, 2))
-    } else {
-      const text = await ocrImage(item.imageData,
-        (s, p) => { item.progressMsg = s === 'recognizing text' ? `识别文字 ${Math.round((p || 0) * 100)}%` : s })
-      const r = ocrToQuestion(text)
-      item.md = r.md
-      if (/A[．.、]/.test(text) || /下列/.test(text)) item.type = '选择'
-      else if (/_{2,}|（\s*）/.test(text)) item.type = '填空'
-      else if (text.includes('？')) item.type = '思考'
-    }
+    const text = await ocrImage(item.imageData,
+      (s, p) => { item.progressMsg = s === 'recognizing text' ? `识别文字 ${Math.round((p || 0) * 100)}%` : s })
+    const r = ocrToQuestion(text)
+    item.md = r.md
+    if (/A[．.、]/.test(text) || /下列/.test(text)) item.type = '选择'
+    else if (/_{2,}|（\s*）/.test(text)) item.type = '填空'
+    else if (text.includes('？')) item.type = '思考'
     item.status = 'done'
     showToast('识别完成')
   } catch (err) {
@@ -987,38 +899,6 @@ const groupChip = computed(() => {
 })
 
 /* ---------- 生命周期 ---------- */
-const currentSharedBoard = computed(() => {
-  const c = activeCourse.value
-  if (!c) return null
-  return study.sharedBoards.find(b => b.key === c.boardKey || b.courseName === c.name) || null
-})
-const unanalyzedSharedFiles = computed(() => {
-  const b = currentSharedBoard.value
-  if (!b) return []
-  return (b.files || []).filter(f => isAnalyzableFile(f.name) && !(f.study && f.study.status === 'ready'))
-})
-const analyzingFileId = ref('')
-const aiConfigured = computed(() =>
-  !!(study.settings.ai && study.settings.ai.baseUrl && study.settings.ai.apiKey && study.settings.ai.model))
-async function analyzeSharedFile(file) {
-  const b = currentSharedBoard.value
-  if (!b || !file || analyzingFileId.value) return
-  analyzingFileId.value = file.id
-  try {
-    const res = await analyzeAndPublishBoardFile(b.key, file.id, file.name, {
-      onProgress: msg => { loadingText.value = msg },
-    })
-    await loadSharedStudy()
-    showToast(res && res.engine === 'ai'
-      ? `「${file.name}」AI（${res.aiModel}）整理完成，已共享给全班`
-      : `「${file.name}」已用本地规则整理（未配置 AI——⚙ AI 设置填写后重新整理可获 AI 导图）`)
-  } catch (e) {
-    showToast('分析失败：' + e.message, 'error')
-  } finally {
-    loadingText.value = ''
-    analyzingFileId.value = ''
-  }
-}
 
 let keyHandler = null
 onMounted(async () => {
@@ -1042,7 +922,7 @@ onMounted(async () => {
       else if (e.key === '2') rvMark('again')
       return
     }
-    if (e.key === 'Escape') { exportMenu.value = false; showAI.value = false; previewImage.value = null }
+    if (e.key === 'Escape') { exportMenu.value = false; previewImage.value = null }
   }
   document.addEventListener('keydown', keyHandler)
 })
@@ -1055,7 +935,7 @@ onBeforeUnmount(() => {
   <div>
     <div class="page-title">
       <h2>🎓 学习助手</h2>
-      <span class="muted">作业课件 → 思维导图 · 考点 · 题目 · 复习 · 弱点画像</span>
+      <span class="muted">思维导图 · 考点 · 题目 · 复习 · 弱点画像 · 随机练习</span>
     </div>
 
     <!-- 侧栏课程列表 -->
@@ -1083,26 +963,19 @@ onBeforeUnmount(() => {
         <input class="rename-input" v-if="renamingId === c.id" v-model="renameValue"
                @keydown.enter="confirmRename(c)" @blur="confirmRename(c)" :ref="el => setRenameEl(el)">
       </div>
-      <div v-if="unanalyzedSharedFiles.length" class="shared-pending-box">
-        <div class="shared-pending-head">
-          <span>📎 已审核通过的共享课件（待整理：{{ unanalyzedSharedFiles.length }}）</span>
-          <span class="muted">全班共享一份 AI 导图与考点，避免重复耗 token</span>
-        </div>
-        <div v-if="currentSharedBoard && currentSharedBoard.canAnalyze && !aiConfigured" class="shared-pending-row">
-          <span class="muted">⚠ 未配置 AI——点「整理」会用本地规则算法（导图机械、无语义合并）。填好接口与 Key 后重新整理即为 AI 版。</span>
-          <button class="btn sm" @click="openAI">⚙ AI 设置</button>
-        </div>
-        <div v-for="f in unanalyzedSharedFiles" :key="f.id" class="shared-pending-row">
-          <span class="sc-name">{{ f.name }}</span>
-          <button v-if="currentSharedBoard && currentSharedBoard.canAnalyze"
-                  class="btn sm primary" :disabled="!!analyzingFileId"
-                  @click="analyzeSharedFile(f)">
-            {{ analyzingFileId === f.id ? '整理中…' : '✨ AI 整理并共享' }}
-          </button>
-          <span v-else class="muted">待课程负责人整理</span>
-        </div>
+      <div class="muted" style="font-size:12px;margin-top:8px;">
+        💡 共享课程里有代码库整理的章节（导图 / 考点 / 题目），点开课程即可查看；导入的本地课件用本地规则自动提取。
       </div>
     </section>
+
+    <!-- 视图子导航 -->
+    <div class="chips-row cram-subnav">
+      <span class="chip" :class="{ on: viewMode === 'map' }" @click="goMap()">🧠 导图</span>
+      <span class="chip" :class="{ on: viewMode === 'bank' }" @click="activeCourseId && openBankById(activeCourseId)">📝 题目本</span>
+      <span class="chip" :class="{ on: viewMode === 'review' }" @click="openReview()">📖 复习</span>
+      <span class="chip" :class="{ on: viewMode === 'stats' }" @click="openStats()">📊 弱点画像</span>
+      <span class="chip" :class="{ on: viewMode === 'quiz' }" @click="openQuiz()">🎯 随机练习<span v-if="cramWrongCount" class="tab-badge">{{ cramWrongCount }}</span></span>
+    </div>
 
     <!-- 导图视图 -->
     <template v-if="viewMode === 'map'">
@@ -1110,18 +983,15 @@ onBeforeUnmount(() => {
         <div class="card-head">
           <h3>🧠 {{ deckTitle || (activeCourse ? activeCourse.name : '思维导图') }}
             <span v-if="activeDeck && activeDeck.shared" class="muted" style="font-weight:400;font-size:12px">
-              · {{ activeDeck.engine === 'ai' ? `AI 整理（${activeDeck.aiModel}）` : '本地规则整理' }}
+              · {{ activeDeck.engine === 'repo' ? '代码库整理' : '本地规则整理' }}
             </span>
           </h3>
           <div class="ops">
             <button class="btn sm" @click="pickFile">📂 打开 PPT / PDF</button>
             <input ref="fileInput" type="file" accept=".pptx,.pdf" multiple hidden @change="onFile">
             <button class="btn sm" title="导入文件夹中全部 .pptx / .pdf" @click="pickFolder">📁 文件夹</button>
-            <button class="btn sm" :disabled="!slides.length" @click="showKP = !showKP">
+            <button class="btn sm" :disabled="!kpList.length" @click="showKP = !showKP">
               📌 考点<span v-if="kpList.length" class="tab-badge">{{ kpList.length }}</span>
-            </button>
-            <button class="btn sm ai" :disabled="!slides.length || aiLoading" @click="aiSummarize" :title="aiButtonTitle">
-              {{ aiLoading ? '✨ AI 总结中…' : '✨ AI 总结' }}
             </button>
             <button class="btn sm" @click="exportMenu = !exportMenu">导出 ▾</button>
             <div v-if="exportMenu" class="export-menu" @click="exportMenu = false">
@@ -1147,7 +1017,7 @@ onBeforeUnmount(() => {
           @rename="onRenameNode"
           @drop="onDrop"
           @drag-active="v => dragActive = v" />
-        <div v-if="!slides.length" class="mm-empty-hint">
+        <div v-if="!slides.length && !tree" class="mm-empty-hint">
           💡 导入课件（.pptx / .pdf）后，这里会自动生成思维导图、考点与题目。<br>
           拖入文件到页面任意位置，或点上方「📂 打开 PPT / PDF」。
         </div>
@@ -1170,17 +1040,13 @@ onBeforeUnmount(() => {
           <button class="chip" :class="{ on: kpTab === 'questions' }" @click="kpTab = 'questions'">📝 题目 {{ qList.length }}</button>
         </div>
         <div class="kp-tools-row">
-          <button class="btn sm" @click="extractLocal" title="用本地规则重新提取">🔄 重新提取</button>
-          <button class="btn sm ai" :disabled="kpAILoading" @click="extractAI"
-                  :title="study.settings.ai.baseUrl ? '用 AI 重新提取考点与题目' : '先在设置中配置 AI 接口（可选）'">
-            {{ kpAILoading ? '✨ 提取中…' : '✨ AI 提取' }}
-          </button>
+          <button class="btn sm" :disabled="!slides.length" @click="extractLocal" title="用本地规则重新提取">🔄 重新提取</button>
           <button v-if="kpTab === 'points'" class="btn sm" :disabled="!kpList.length" @click="exportKP">⬇ 考点清单</button>
           <button v-else class="btn sm" :disabled="!qList.length" @click="exportBoard">⬇ Board JSON</button>
           <button class="btn sm primary" :disabled="submittingBoard" title="把本课程全部考点与题目合成一份作业投稿到共享板，审核通过后全班可见" @click="quickBoardSubmit">{{ submittingBoard ? '投稿中…' : '📤 一键投稿' }}</button>
         </div>
         <div class="muted" style="font-size:12px;margin-bottom:8px;">
-          <template v-if="kpTab === 'points'">{{ deck?.kpSource === 'ai' ? '来源：AI 提取' : '来源：本地规则（重点动词 / 考点词 / 定义 / 对比表 / 小结 / 作业）' }}</template>
+          <template v-if="kpTab === 'points'">{{ deck && deck.engine === 'repo' ? '来源：代码库整理（教师与开发组维护）' : '来源：本地规则（重点动词 / 考点词 / 定义 / 对比表 / 小结 / 作业）' }}</template>
           <template v-else>题目自动识别后归类到知识点：同页优先，跨页按文本相似度匹配</template>
         </div>
         <div v-if="kpTab === 'points' && kpList.length" class="chips-row" style="margin-bottom:8px;">
@@ -1191,14 +1057,13 @@ onBeforeUnmount(() => {
         </div>
         <div class="kp-list">
           <template v-if="kpTab === 'points'">
-            <div v-if="!slides.length" class="muted" style="font-size:12px;">先打开一个课件，再来提取考点</div>
-            <div v-else-if="kpAILoading" class="muted" style="font-size:12px;">正在提取…</div>
-            <div v-else-if="!kpList.length" class="muted" style="font-size:12px;">没有提取到明显考点，可尝试「✨ AI 提取」</div>
+            <div v-if="!kpList.length && !slides.length" class="muted" style="font-size:12px;">先打开一个课件，再来提取考点</div>
+            <div v-else-if="!kpList.length" class="muted" style="font-size:12px;">没有提取到明显考点，可尝试「🔄 重新提取」</div>
             <div v-for="p in kpFiltered" :key="p.text + p.slideNo" class="kp-item"
-                 title="定位到导图对应分支" @click="mm && mm.focusSlide(p.slideNo)">
+                 title="定位到导图对应分支" @click="p.slideNo && mm && mm.focusSlide(p.slideNo)">
               <div class="kp-line">
                 <span class="kp-stars" :class="'s' + p.stars">{{ '★'.repeat(p.stars) }}<i>{{ '☆'.repeat(3 - p.stars) }}</i></span>
-                <span class="kp-page">P{{ p.slideNo }}</span>
+                <span v-if="p.slideNo" class="kp-page">P{{ p.slideNo }}</span>
               </div>
               <div class="kp-text">{{ p.text }}</div>
               <div class="kp-tags" v-if="p.tags.length">
@@ -1207,14 +1072,13 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <template v-else>
-            <div v-if="!slides.length" class="muted" style="font-size:12px;">先打开一个课件</div>
-            <div v-else-if="kpAILoading" class="muted" style="font-size:12px;">正在识别题目…</div>
-            <div v-else-if="!qList.length" class="muted" style="font-size:12px;">没有识别到题目，可尝试「✨ AI 提取」</div>
+            <div v-if="!qList.length && !slides.length" class="muted" style="font-size:12px;">先打开一个课件</div>
+            <div v-else-if="!qList.length" class="muted" style="font-size:12px;">没有识别到题目，可尝试「🔄 重新提取」</div>
             <div v-for="(q, i) in qList" :key="q.text + q.slideNo + i" class="kp-item"
-                 title="定位到导图对应分支" @click="mm && mm.focusSlide(q.slideNo)">
+                 title="定位到导图对应分支" @click="q.slideNo && mm && mm.focusSlide(q.slideNo)">
               <div class="kp-line">
                 <span class="badge">{{ q.type }}</span>
-                <span class="kp-page">P{{ q.slideNo }}</span>
+                <span v-if="q.slideNo" class="kp-page">P{{ q.slideNo }}</span>
               </div>
               <div class="kp-text">{{ q.text }}</div>
               <div class="kp-tags" v-if="q.points.length">
@@ -1252,9 +1116,8 @@ onBeforeUnmount(() => {
           <span class="chip" :class="{ on: bankStatus === '错' }" @click="bankStatus = '错'">错题 {{ statItems.filter(s => s.status === '错').length }}</span>
           <span class="chip" :class="{ on: bankStatus === '对' }" @click="bankStatus = '对'">已对 {{ statItems.filter(s => s.status === '对').length }}</span>
         </div>
-        <div v-if="!study.settings.ai.apiKey && activeCourse" class="muted" style="font-size:12px;margin:8px 0;">
-          💡 未配置 AI：图片题将用浏览器本地 OCR 识别文字（首次需联网下载引擎，中文识别较慢），
-          题面与解题方式可手动补充完善。配置 AI 后可自动生成 MD 题面、解题方式和知识点归类。
+        <div v-if="activeCourse" class="muted" style="font-size:12px;margin:8px 0;">
+          💡 图片题用浏览器本地 OCR 识别文字（首次需联网下载引擎，中文识别较慢），题面与解题方式可手动补充完善。
         </div>
         <div v-if="!activeCourse" class="empty">先创建课程</div>
         <div v-else-if="!bankItems.length" class="empty">
@@ -1444,6 +1307,9 @@ onBeforeUnmount(() => {
       </section>
     </template>
 
+    <!-- 随机练习视图 -->
+    <CramView v-else-if="viewMode === 'quiz'" />
+
     <!-- ===== 云同步弹窗 ===== -->
     <div class="overlay" v-if="showCloud" @click.self="showCloud = false">
       <div class="dlg-body">
@@ -1464,41 +1330,6 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <div v-else class="muted" style="font-size:12px;">请先登录板子账号</div>
-      </div>
-    </div>
-
-    <!-- ===== AI 设置弹窗 ===== -->
-    <div class="overlay" v-if="showAI" @click.self="showAI = false">
-      <div class="dlg-body">
-        <h2>⚙ AI 设置（可选）</h2>
-        <p class="muted" style="font-size:12px;">
-          不配置也能用：本地规则完成考点/题目提取，图片题用本地 OCR。<br>
-          配置任意 OpenAI 兼容接口后：✨AI 总结/提炼导图、✨AI 提取考点与题目、📷图片题自动生成
-          MD 题面 + 解题方式 + 知识点归类（需多模态模型）。相关内容会经板子服务器中转发送到该接口，请注意隐私。
-        </p>
-        <label>接口地址 Base URL<input v-model.trim="aiForm.baseUrl" placeholder="https://api.example.com/v1"></label>
-        <label>API Key<input v-model.trim="aiForm.apiKey" type="password" placeholder="sk-..."></label>
-        <label>模型名称<input v-model.trim="aiForm.model" placeholder="gpt-4o-mini / glm-4-flash …"></label>
-        <label>视觉模型（可选，图片题用；纯 OCR 模型只生成题面）
-          <input v-model.trim="aiForm.visionModel" placeholder="留空则用上面的模型；本地部署如 http://localhost:8000/v1 + zai-org/GLM-OCR">
-        </label>
-        <hr style="border:none;border-top:1px solid var(--line);margin:12px 0;">
-        <label class="switch"><input type="checkbox" v-model="study.settings.autoAIExtract"> 导入课件后自动用 AI 提取考点与题目（需已配置 AI；失败自动保留本地规则结果）</label>
-        <label>常用服务商快捷填入
-          <select @change="applyPreset($event.target.value); $event.target.value = ''">
-            <option value="">—— 选择后自动填接口地址与模型 ——</option>
-            <option value="zhipu">智谱 GLM（open.bigmodel.cn，glm-4-flash 免费）</option>
-            <option value="zhipuCoding">智谱 GLM Coding Plan（glm-5.3-flash）</option>
-            <option value="deepseek">DeepSeek（api.deepseek.com）</option>
-            <option value="moonshot">月之暗面 Kimi</option>
-            <option value="qwen">阿里通义千问</option>
-            <option value="ollama">本地/局域网 Ollama（192.168.3.5:11434）</option>
-          </select>
-        </label>
-        <div class="dlg-actions">
-          <button class="btn" @click="showAI = false">取消</button>
-          <button class="btn primary" @click="saveAI">保存</button>
-        </div>
       </div>
     </div>
 
@@ -1680,8 +1511,6 @@ onBeforeUnmount(() => {
 .rv-answer { font-weight: 600; }
 .rv-pitfalls { margin: 4px 0; padding-left: 18px; color: var(--warn); }
 .rv-btns { display: flex; gap: 8px; margin-top: 14px; justify-content: center; flex-wrap: wrap; }
-.btn.ai { color: var(--accent); border-color: var(--accent-line); }
-.btn.ai:hover { background: var(--accent-weak); }
 .btn.board { color: var(--info); border-color: color-mix(in srgb, var(--info) 35%, var(--line)); }
 .btn.board:hover { background: var(--info-weak); border-color: var(--info); }
 .btn.kp { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); }

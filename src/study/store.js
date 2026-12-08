@@ -12,10 +12,12 @@ import { fetchBoardStudy } from '../api.js'
 import { setAuthTokenProvider } from './engine/ai.js'
 import * as db from './engine/db.js'
 import { normMasteryRec, nextMastery, masteryOf as srsMasteryOf, isDue as srsIsDue, buildSession, dueLabel, levelName } from './engine/srs.js'
+import { staticChaptersFor } from './content/index.js'
 
 const MASTERY_KEY = 'clh-review-mastery'
 const LAST_SYNC_KEY = 'clh-last-sync'
 const SETTINGS_KEY = 'clh-ppt2mindmap'
+const CRAM_KEY = 'clh-cram-v1'
 const RV_INTERVALS = [0, 864e5, 3 * 864e5, 7 * 864e5, 16 * 864e5, 35 * 864e5]
 
 /* ---------------- 响应式状态（界面消费） ---------------- */
@@ -24,15 +26,15 @@ export const study = reactive({
   sharedBoards: [],       // 来自 /api/board/study：[{ key, courseId, courseName, canAnalyze, files:[{id,name,size,study}] }]
   activeCourseId: null,
   activeDeckId: null,
-  viewMode: 'map',        // 'map' | 'bank' | 'review' | 'stats'
+  viewMode: 'map',        // 'map' | 'bank' | 'review' | 'stats' | 'quiz'
   mastery: {},            // 卡片 key → { s, level, due, t }
   attempts: {},           // 题目 key → 做题记录
+  cram: { attempts: {}, wrong: {}, exams: [] },  // 随机练习：统计 / 错题本 / 模拟卷历史
   lastSyncAt: Number(localStorage.getItem(LAST_SYNC_KEY) || 0),
   syncing: false,
   syncErr: '',
   settings: {
-    condense: true, includeNotes: false, practiceMode: true, autoAIExtract: true, cloudAuto: true,
-    ai: { baseUrl: '', apiKey: '', model: '', visionModel: '' },
+    condense: true, includeNotes: false, practiceMode: true, cloudAuto: true,
     board: { xh: '', password: '' },
     lastCourseId: null, lastDeckId: null, lastView: 'map',
   },
@@ -118,7 +120,6 @@ export async function loadAttempts() {
 try {
   const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')
   Object.assign(study.settings, saved)
-  study.settings.ai = Object.assign({ baseUrl: '', apiKey: '', model: '', visionModel: '' }, saved.ai)
   study.settings.board = Object.assign({ xh: '', password: '', webOrigin: '' }, saved.board)
 } catch (e) { /* 忽略损坏的本地配置 */ }
 vueWatch(() => study.settings, v => localStorage.setItem(SETTINGS_KEY, JSON.stringify(v)), { deep: true })
@@ -137,6 +138,37 @@ export function loadMasteryLocal() {
   }
 }
 loadMasteryLocal()
+
+/* ---------------- 随机练习状态（localStorage 本地 + 云载荷 cram 字段） ---------------- */
+function loadCramLocal() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CRAM_KEY) || 'null')
+    if (saved && typeof saved === 'object') {
+      study.cram.attempts = saved.attempts && typeof saved.attempts === 'object' ? saved.attempts : {}
+      study.cram.wrong = saved.wrong && typeof saved.wrong === 'object' ? saved.wrong : {}
+      study.cram.exams = Array.isArray(saved.exams) ? saved.exams : []
+    }
+  } catch (e) { /* 忽略损坏的本地数据 */ }
+}
+export function persistCramLocal() {
+  try { localStorage.setItem(CRAM_KEY, JSON.stringify(study.cram)) } catch (e) { /* 配额满则只走云端 */ }
+}
+/** 云端 cram 覆盖本地（服务器权威，与 courses 同策略） */
+export function applyRemoteCram(remote) {
+  if (!remote || typeof remote !== 'object') return
+  study.cram.attempts = remote.attempts && typeof remote.attempts === 'object' ? remote.attempts : {}
+  study.cram.wrong = remote.wrong && typeof remote.wrong === 'object' ? remote.wrong : {}
+  study.cram.exams = Array.isArray(remote.exams) ? remote.exams : []
+  persistCramLocal()
+}
+loadCramLocal()
+
+/* 深链 ?cram=题型:种子：根 store 已把视图切到学习助手，这里再切到随机练习模式，
+ * CramView 挂载后由 consumeCramDeepLink() 消费参数直达题目 */
+if (/[?&]cram=/.test(location.search || '')) {
+  study.viewMode = 'quiz'
+  study.settings.lastView = 'quiz'
+}
 
 /* ---------------- 投影隔离：板子课程投影 / 共享课件 deck 只在内存存活 ----------------
  * 投影数据（board-* 课程、shared deck）由 loadSharedStudy 从 /api/board/study 实时生成：
@@ -231,6 +263,10 @@ export function openStats() {
   study.viewMode = 'stats'
   study.settings.lastView = 'stats'
 }
+export function openQuiz() {
+  study.viewMode = 'quiz'
+  study.settings.lastView = 'quiz'
+}
 export function goMap() {
   study.viewMode = 'map'
   study.settings.lastView = 'map'
@@ -287,6 +323,7 @@ export async function cloudPushNow(notify = true) {
         courses: stripProjections(study.courses),
         attempts: Object.values(study.attempts).map(a => JSON.parse(JSON.stringify(a))),
         mastery: JSON.parse(JSON.stringify(study.mastery)),
+        cram: JSON.parse(JSON.stringify(study.cram)),
       }),
     })
     study.lastSyncAt = Date.now()
@@ -321,6 +358,7 @@ export async function cloudPullNow() {
       }
       study.mastery = normMasteryRec(r.mastery || {})
       persistMastery()
+      applyRemoteCram(r.cram)
       study.activeCourseId = null
       study.activeDeckId = null
     } finally {
@@ -357,6 +395,7 @@ export async function onCloudDataEvent() {
         study.mastery = normMasteryRec(r.mastery)
         persistMastery()
       }
+      applyRemoteCram(r.cram)
     } finally {
       applyingRemote = false
     }
@@ -372,6 +411,8 @@ export async function wipeStudyData() {
   study.activeDeckId = null
   study.mastery = {}
   study.attempts = {}
+  study.cram = { attempts: {}, wrong: {}, exams: [] }
+  localStorage.removeItem(CRAM_KEY)
   study.lastSyncAt = 0
   localStorage.removeItem(LAST_SYNC_KEY)
 }
@@ -437,6 +478,35 @@ export async function loadSharedStudy() {
         if (existing) Object.assign(existing, deckData)
         else c.decks.push(deckData)
       }
+      // 代码库静态章节（src/study/content/）：课程名命中即注入虚拟章节课件，排在最前。
+      // 内容由开发组在仓库里维护，替代已下线的 AI 生成；未命中课程不受影响。
+      const chapters = staticChaptersFor(b.courseName)
+      for (let i = 0; i < chapters.length; i++) {
+        const ch = chapters[i]
+        const deckId = 'st-' + normName(b.courseName) + '-' + i
+        const deckData = {
+          id: deckId,
+          shared: true,
+          staticRepo: true,
+          boardKey: b.key,
+          name: ch.name,
+          fileName: '',
+          slides: [],
+          tree: ch.tree || null,
+          points: Array.isArray(ch.points) ? ch.points : [],
+          questions: Array.isArray(ch.questions) ? ch.questions : [],
+          analyzedAt: 0,
+          analyzedBy: '',
+          engine: 'repo',
+          aiModel: '',
+        }
+        const existing = c.decks.find(d => d.id === deckId)
+        if (existing) Object.assign(existing, deckData)
+        else c.decks.push(deckData)
+      }
+      const stDecks = c.decks.filter(d => d.staticRepo)
+      const restDecks = c.decks.filter(d => !d.staticRepo)
+      c.decks = [...stDecks, ...restDecks]
     }
     if (!study.activeCourseId && study.courses.length) {
       study.activeCourseId = study.courses[0].id
