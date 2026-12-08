@@ -2,11 +2,16 @@
  * 课程名命中（归一化后包含任一关键词）即注入对应章节内容；
  * 想给新课程补内容：新建一个数据文件并加进 REGISTRY。 */
 import { probstatChapters } from './probstat.js'
+import { dlcoChapters } from './dlco.js'
 
 const REGISTRY = [
   {
     keys: ['概率论', '概率统计', '概率论与数理统计', '随机数学', '数理统计'],
     chapters: probstatChapters,
+  },
+  {
+    keys: ['数字逻辑', '计组', '计算机组成'],
+    chapters: dlcoChapters,
   },
 ]
 
