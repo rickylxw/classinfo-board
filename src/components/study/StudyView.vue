@@ -1003,6 +1003,13 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
+        <!-- 课件/章节切换：静态章节与导入课件都在这里换 -->
+        <div v-if="activeCourse && activeCourse.decks.length > 1" class="chips-row deck-chips">
+          <span v-for="d in activeCourse.decks" :key="d.id" class="chip"
+                :class="{ on: d.id === activeDeckId }"
+                :title="d.staticRepo ? '代码库整理章节' : (d.fileName || d.name)"
+                @click="openDeck(activeCourse.id, d.id)">{{ d.name }}</span>
+        </div>
         <div class="map-toggles" v-show="slides.length">
           <label class="switch"><input type="checkbox" v-model="study.settings.condense"><span>精简文字</span></label>
           <label class="switch"><input type="checkbox" v-model="study.settings.includeNotes"><span>包含备注</span></label>
@@ -1546,6 +1553,8 @@ onBeforeUnmount(() => {
 .rich :deep(code.math) { background: var(--code-bg); color: var(--text); border-radius: 4px; padding: 0 4px; font-family: 'Cambria Math', 'STIX Two Math', serif; }
 .rich.slim-text, .slim-text { font-size: 12.5px; color: var(--muted); }
 .kp-stars i { opacity: .4; font-style: normal; }
+.deck-chips { margin-top: 8px; }
+.deck-chips .chip { font-size: 12px; padding: 3px 10px; }
 @media (max-width: 760px) {
   .wtag-name { width: 120px; }
   .bank-card-body { flex-direction: column; }
