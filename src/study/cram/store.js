@@ -2,8 +2,17 @@
  * 随 clh-data 云载荷同步（服务器权威，整包覆盖，与课程数据同一节奏）。 */
 import { computed } from 'vue'
 import { study, scheduleCloudPush, persistCramLocal } from '../store.js'
+import { courseKeyOfCourseName } from './generators/index.js'
 
 export const cramWrongCount = computed(() => Object.keys(study.cram.wrong || {}).length)
+
+/** 当前课程的题库 key（null = 未匹配到任何题库，如只有其他课程） */
+export const cramActiveCourseKey = computed(() => {
+  const c = study.courses.find(x => x.id === study.activeCourseId) || study.courses[0] || null
+  return c ? courseKeyOfCourseName(c.name) : null
+})
+export const cramActiveCourseName = computed(() =>
+  (study.courses.find(x => x.id === study.activeCourseId) || study.courses[0] || {}).name || '')
 
 /** 每题型聚合统计：{ typeId: { n, r, w } } */
 export const cramTypeStats = computed(() => {

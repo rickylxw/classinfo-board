@@ -1,15 +1,16 @@
-<!-- CramWrong.vue — 错题本：按 题型:种子 记录，重做复现同一道题，可移除/清空 -->
+<!-- CramWrong.vue — 错题本：按当前课程过滤，按 题型:种子 记录，重做复现同一道题 -->
 <script setup>
 import { computed } from 'vue'
 import { study } from '../../../study/store.js'
 import { TYPE_INDEX } from '../../../study/cram/generators/index.js'
-import { removeCramWrong, clearCramWrong } from '../../../study/cram/store.js'
+import { removeCramWrong, cramActiveCourseKey } from '../../../study/cram/store.js'
 
 const emit = defineEmits(['redo'])
 
 const items = computed(() =>
   Object.entries(study.cram.wrong || {})
-    .map(([key, w]) => ({ key, ...w, name: TYPE_INDEX[w.typeId]?.name || w.typeId }))
+    .map(([key, w]) => ({ key, ...w, name: TYPE_INDEX[w.typeId]?.name || w.typeId, courseKey: TYPE_INDEX[w.typeId]?.courseKey || null }))
+    .filter(w => !cramActiveCourseKey.value || w.courseKey === cramActiveCourseKey.value)
     .sort((a, b) => b.at - a.at))
 
 function fmtAns(v) { return typeof v === 'number' ? String(Math.round(v * 10000) / 10000) : String(v) }
@@ -19,15 +20,15 @@ function fmtAns(v) { return typeof v === 'number' ? String(Math.round(v * 10000)
   <div class="cram-wrong">
     <section class="card">
       <div class="card-head">
-        <h3>❌ 错题本 <span class="muted">（{{ items.length }}）</span></h3>
+        <h3>❌ 错题本 <span class="muted">（当前课程 {{ items.length }}）</span></h3>
         <div class="ops">
-          <button v-if="items.length" class="btn sm" @click="confirm('清空全部错题记录？（不影响做题统计）') && clearCramWrong()">清空</button>
+          <button v-if="items.length" class="btn sm" @click="confirm('清空当前课程的全部错题记录？（不影响做题统计与其他课程）') && items.forEach(w => removeCramWrong(w.key))">清空</button>
         </div>
       </div>
       <p class="muted" style="font-size:12px;margin:0 0 10px;">
-        错题按「题型 + 题号」记录，重做会精确复现同一道题（含同一组参数）；全对后自动移出。
+        错题按「题型 + 题号」记录、按当前课程过滤，重做会精确复现同一道题（含同一组参数）；全对后自动移出。
       </p>
-      <div v-if="!items.length" class="empty">错题本是空的——保持 👍</div>
+      <div v-if="!items.length" class="empty">当前课程的错题本是空的——保持 👍</div>
       <div v-for="w in items" :key="w.key" class="cram-wrong-row">
         <div class="cw-main">
           <span class="cw-name">{{ w.name }}</span>

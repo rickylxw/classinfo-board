@@ -72,3 +72,6 @@ export const TERMS = {
 }
 
 export const TERM_KEYS = Object.keys(TERMS)
+
+/** 名词的题库归属：当前全部属概率统计题库；新增其他课程的名词时在此登记 */
+export const TERM_COURSE_KEYS = { probstat: TERM_KEYS }
